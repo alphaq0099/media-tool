@@ -26,7 +26,17 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def make_lab(size: tuple[int, int], theme: str = "dark") -> LabWindow:
+    from PySide6.QtWidgets import QApplication
+
+    from media_tool.design.fonts import font
+
     ensure_fonts()
+    application = QApplication.instance()
+    if application is not None:
+        # The real app installs a global font and stylesheet; the lab owns its
+        # own look, and tests that ran earlier may have left that state behind.
+        application.setStyleSheet("")
+        application.setFont(font(13))
     window = LabWindow(theme, size)
     window.show()
     QTest.qWait(30)
