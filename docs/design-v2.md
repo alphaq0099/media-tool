@@ -550,7 +550,8 @@ until M3 replaces its screens. `--v2` also honours `--theme light`, `--screensho
 
 ## 10. Testing
 
-- Existing pytest suite must stay green at every milestone.
+- Existing pytest suite must stay green at every milestone. Last M2 run: 1128 passed,
+  7 skipped (35 min on Windows).
 - New: registry contract tests (manifest, discovery, duplicates, broken entries, hash pin) —
   `tests/test_engine_registry.py`.
 - New: style-lab tests — shell geometry at 1440/1024, compact mode, non-blank render, theme
