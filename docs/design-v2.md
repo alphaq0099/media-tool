@@ -110,11 +110,14 @@ AppContext (one per process)
 
 ### 4.2 Persistence
 
-- SQLite schema 23 adds `session_id` and lane position to jobs. Existing rows get `NULL` and
-  appear under Background/History.
+- SQLite schema 23 adds `session_id` and lane position to jobs, plus `sessions` (one row per
+  tab: engine, title, view state JSON, window key, order) and `window_state` (window geometry).
+  Existing rows get `NULL` and appear under Background/History.
 - WAL mode, short transactions, one connection per worker thread.
 - Session restore: open tabs, window geometry, inputs, settings draft, scroll position.
   Interrupted jobs restore as interrupted and offer Retry.
+- A saved session stores view state only, never a runnable plan: a stale preview can be shown
+  again, but every run re-plans against the files as they are now.
 - `OwnerLock` (`queue.lock`) stays: one instance, many windows.
 
 ### 4.3 Idle behaviour
@@ -189,8 +192,9 @@ class WatcherEngine(Protocol):
     def stop(self, ctx: ServiceContext) -> None: ...
 ```
 
-`RunContext` exposes `progress`, `log`, `cancelled`, `temp_dir`, `emit`. `ServiceContext` adds
-`set_state("watching"|"paused"|"error")` and `set_stats(...)`.
+`RunContext` exposes `progress`, `log`, `cancelled`, `temp_dir`, `emit`. `JobContext` adds the
+shared `store` for job-level engines. `ServiceContext` adds `set_state("watching"|"paused"|"error")`
+and `set_stats(...)`.
 
 ### 5.4 Script bridge
 
@@ -225,6 +229,42 @@ script → host   {"type":"state","value":"watching"}
 It validates the manifest, resolves the entry, records a status (`ready`, `disabled`, `broken`)
 with a diagnostic, and never raises into startup. Duplicate ids keep the first and report the
 conflict. `reload()` is explicit; no background filesystem scanning.
+
+### 5.6 Built-in adapters (M1)
+
+The seven built-ins are packages under `engines/builtin/<id>/`. Each ships a `manifest.json` and
+a `create_engine(record)` factory. `engines/loader.py` imports the module on first use, checks the
+returned id and protocol for the manifest's kind, and caches the object per registry. A broken
+import becomes an `EngineLoadError`, never a startup crash.
+
+| Id | Operation | Plan source | Run bridge |
+|---|---|---|---|
+| `images` | `images` | `images.plan_images` | `run_image` |
+| `video` | `video` | `video.plan_video` | `run_video` |
+| `audio` | `audio` | `audio.plan_audio` | `run_audio` |
+| `documents` | `documents` | `documents.plan_documents` | `run_document` |
+| `archives` | `archives` | `zip_plan.plan_archives` | `run_archive` |
+| `rename` | `rename` | `renaming.plan_rename` | `renaming.execute_rename_job` |
+| `folders` | `flatten` | `folders.scan_folder` + `folder_moves.plan_flatten` | `folder_moves.execute_flatten_job` |
+
+Rules that keep the wrapper honest:
+
+- Setting names are `PlanRequest` field names for the six batch engines. Tests reject a manifest
+  that invents a setting the planner would ignore. `folders` has its own four settings
+  (`root`, `include_files`, `collision`, `remove_empty`).
+- Manifest defaults are applied before planning, so `images` defaults to WebP even though
+  `PlanRequest` defaults to JPG.
+- A legacy `OperationPlan` maps to a core `Plan`: actionable rows become `PlanItem`s, skipped or
+  unchanged rows become warnings, and invalid/incompatible/conflict rows become errors that make
+  the plan non-runnable.
+- Rename and folder flattening freeze an entire batch. They produce one core item carrying every
+  frozen spec plus a per-entry preview, so the legacy all-or-nothing executor keeps its ordering
+  and undo records.
+- Single-item runners get an in-memory store shim (`engines/builtin/_support.py`). Job-level
+  engines use `ctx.store` when the host supplies a `JobContext`; otherwise they use a disposable
+  SQLite store under `ctx.temp_dir`. M2 replaces that fallback with the shared session store.
+- No adapter throttles, sleeps or polls. Planning is synchronous; running obeys only cancellation
+  and the user's own queue.
 
 ---
 
@@ -456,8 +496,8 @@ Any timer that fires while idle is a defect.
 |---|---|
 | M0 | This document, baselines, reference shots |
 | M0.5 | Style lab: tokens + Images session in Qt + screenshot diff harness — **done**, see 7.5 |
-| M1 | `core/` contracts, `engines/registry.py`, wrap the seven built-in engines, contract tests |
-| M2 | AppContext, Session, JobLane, TabHost, detach, Activity, single-instance IPC, schema 23 |
+| M1 | `core/` contracts, `engines/registry.py`, wrap the seven built-in engines, contract tests — **done**, see 5.6 and `tests/test_builtin_adapters.py` |
+| M2 | AppContext, Session, JobLane, TabHost, detach, Activity, single-instance IPC, schema 23 — **done** (Python lane layer), see 9.1 |
 | M3 | New shell: titlebar, rail, Home, run bar, inspector, sheet, palette; Images + Video |
 | M4 | Engine manager, schema forms, script bridge, sample engines |
 | M5 | Live Archive watcher: safety, UI, journal, tray option |
@@ -466,6 +506,45 @@ Any timer that fires while idle is a defect.
 
 M2 delivers the multi-use feeling before the repaint. The existing `Workspace` stays as a
 compatibility facade while screens migrate.
+
+### 9.1 M2 session layer (as built)
+
+The session layer is additive: `--v2` opens `sessions.window.SessionShell`, while the classic
+window is untouched. Modules, all under `src/media_tool/sessions/`:
+
+| Module | Responsibility |
+|---|---|
+| `state.py` | `SessionState` (frozen) and tolerant JSON decode; duplicates dropped, broken rows skipped |
+| `workspace.py` | session ids, titles, tab order, window keys, detach/attach, persistence |
+| `lane.py` | `JobLane`: one condition-driven worker per busiest tab; jobs run in submission order |
+| `hub.py` | `ActivityHub` and immutable `Activity` snapshots for the strip and drawer |
+| `window.py` | `SessionWindow`, `SessionShell`, tab row, collapsed Activity strip, detach, close policy |
+| `ipc.py` | `SingleInstance` local socket; a second launch forwards paths and exits |
+
+Rules the code enforces:
+
+- A lane thread exists only while that lane has queued work; it exits when the queue drains.
+  No semaphore, no pause flag, no timer. Three tabs may run three jobs at once.
+- Every lane opens its own `Store` connection in its worker thread, so SQLite never sees a
+  connection cross threads.
+- The Activity strip is read-only. It paints from lane snapshots and never gates work.
+- Closing a busy tab offers *Keep running* (default keeps the lane alive with the tab hidden;
+  the Activity chip reopens it), *Cancel jobs*, or cancel the close.
+- Closing the main window is quitting: tabs are saved and return next launch. Closing one tab
+  (or a detached window) forgets that session's row.
+- Detach hands the same `SessionView` (and its lane) to a new `SessionWindow`; the job keeps
+  running and the tab's `session_id` stays stable.
+- Restored tabs keep inputs and settings, but their preview summary is a label only. The run
+  button re-plans.
+
+See `tests/test_sessions.py` (20 tests) for the contract: schema 22→23 migration keeps rows,
+two lanes run concurrently, cancel keeps later jobs, a real copy job runs through the shared
+store, detach survives a running job, quitting keeps tabs, IPC forwards paths and closes the
+peer as receipt.
+
+Launch the preview with `python run.py --v2 [paths…]`. The classic window stays the default
+until M3 replaces its screens. `--v2` also honours `--theme light`, `--screenshot` and
+`--exit-after-ms`, which the screenshot harnesses use.
 
 ---
 
@@ -476,7 +555,11 @@ compatibility facade while screens migrate.
   `tests/test_engine_registry.py`.
 - New: style-lab tests — shell geometry at 1440/1024, compact mode, non-blank render, theme
   switch, structure gate — `tests/test_style_lab.py`.
-- New: engine protocol tests using the wrapped built-ins.
+- New: engine protocol tests using the wrapped built-ins — `tests/test_builtin_adapters.py`
+  (manifest/settings invariants, loader, Images/Archives/Rename/Folders end to end, cancellation).
+- New: session tests — `tests/test_sessions.py` (restore round-trip, schema migration, lanes
+  running side by side, cancellation, real job through the shared store, activity counts,
+  detach/close policy, single-instance forwarding).
 - New: screenshot diff harness (`scripts/capture_design_lab.py`), run manually; the gate test
   runs automatically when the local prototype shots exist.
 - Manual: keyboard-only pass, 125/150/200 % DPI, light/dark, reduce motion.

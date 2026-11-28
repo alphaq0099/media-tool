@@ -755,6 +755,18 @@ class LiveChip(QWidget):
         self.setFixedWidth(9 + 14 + 7 + name_width + tail + 9)
         self.setToolTip(f"{name} — {state}")
 
+    def set_progress(self, progress: float | None, percent: str | None = None) -> None:
+        """Update in place so a running lane does not rebuild the strip."""
+        self._progress = progress
+        self._percent = percent
+        self.update()
+
+    def set_state(self, state: str) -> None:
+        if state != self._state:
+            self._state = state
+            self.setToolTip(f"{self._name} — {state}")
+            self.update()
+
     def enterEvent(self, event) -> None:  # noqa: N802
         self._hover = True
         self.update()

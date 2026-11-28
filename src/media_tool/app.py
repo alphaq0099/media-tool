@@ -6,6 +6,93 @@ from pathlib import Path
 import sys
 import time
 
+
+def history_directory(settings_file=None):
+    """The job-history folder shared by the classic and v2 windows."""
+    if settings_file:
+        return Path(settings_file).resolve().parent / "jobs"
+    from PySide6.QtCore import QStandardPaths
+    location = QStandardPaths.writableLocation(
+        QStandardPaths.StandardLocation.AppLocalDataLocation)
+    return Path(location) / "jobs"
+
+
+def run_v2(app, options):
+    """Open the session workspace: tabs, per-tab lanes and detachable windows."""
+    from PySide6.QtCore import QTimer
+    from .engines import default_registry
+    from .jobs import OwnerLock, Store
+    from .sessions.ipc import SingleInstance
+    from .sessions.window import SessionShell
+
+    paths = [str(Path(path)) for path in options.paths]
+    directory = history_directory(options.settings_file)
+    # The queue lock decides who is primary; a local socket only exists while
+    # it is held. Checking the lock first avoids the platform quirk where a
+    # second QLocalServer can bind a name another process already owns.
+    try:
+        owner = OwnerLock(directory)
+    except RuntimeError:
+        instance = SingleInstance()
+        if instance.forward(paths):
+            return 0
+        print("Media Tool is already running but did not answer. Close it and retry.",
+              file=sys.stderr)
+        return 1
+
+    instance = SingleInstance()
+    if not instance.listen(force=True):
+        print("Media Tool could not open its local socket.", file=sys.stderr)
+        owner.close()
+        return 1
+
+    store = Store(directory)
+    shell = None
+    closed = False
+
+    def cleanup():
+        nonlocal closed
+        if closed:
+            return
+        closed = True
+        instance.close()
+        views = list(shell.views.values()) if shell is not None else []
+        for view in views:
+            view.lane.stop()
+        for view in views:
+            view.lane.close(timeout=2.0)
+        store.close()
+        owner.close()
+
+    try:
+        store.recover()
+        shell = SessionShell(store, default_registry(), theme=options.theme or "dark")
+        shell.start(restore=True)
+        if paths:
+            shell.open_paths(paths)
+        shell.show()
+
+        def incoming(new_paths):
+            shell.open_paths(new_paths)
+            shell.show()
+
+        instance.opened.connect(incoming)
+        instance.activated.connect(shell.show)
+        app.aboutToQuit.connect(cleanup)
+        if options.screenshot:
+            def capture():
+                target = Path(options.screenshot)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if not shell.main.grab().save(str(target)):
+                    raise RuntimeError("Unable to save screenshot")
+                app.quit()
+            QTimer.singleShot(250, capture)
+        if options.exit_after_ms:
+            QTimer.singleShot(options.exit_after_ms, app.quit)
+        return app.exec()
+    finally:
+        cleanup()
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == '--acceptance-check':
         from .acceptance_check import run
@@ -44,6 +131,9 @@ def main():
     parser.add_argument("--sample-rows", type=int, default=0)
     parser.add_argument("--benchmark-ready", type=Path)
     parser.add_argument("--exit-after-ms", type=int, default=0)
+    parser.add_argument("--v2", action="store_true",
+                        help="Open the multi-window session workspace (preview of the v2 shell)")
+    parser.add_argument("paths", nargs="*", help="Files or folders to open")
     options = parser.parse_args()
     from PySide6.QtCore import Qt, QSettings, QTimer
     from PySide6.QtGui import QFont
@@ -63,6 +153,8 @@ def main():
     app.setStyle("Fusion")
     app.setFont(QFont("Segoe UI" if sys.platform == "win32" else "Sans Serif", 10))
     settings = QSettings(str(options.settings_file), QSettings.Format.IniFormat) if options.settings_file else None
+    if options.v2:
+        return run_v2(app, options)
     window = Workspace(settings)
     if options.theme:
         window.set_theme(options.theme, persist=False)

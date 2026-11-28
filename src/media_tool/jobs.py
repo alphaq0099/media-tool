@@ -13,7 +13,7 @@ import uuid
 from .domain import path_key
 from .planning import validate_name
 
-SCHEMA = 22
+SCHEMA = 23
 ACTIVE = ("running", "verifying", "committing")
 INCOMPLETE = ("failed", "interrupted", "cancelled", "blocked")
 
@@ -139,6 +139,12 @@ class Store:
                     identity TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
                     restored_identity TEXT, message TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY(job_id,path))""")
+                self.db.execute("""CREATE TABLE IF NOT EXISTS sessions (
+                    id TEXT PRIMARY KEY, engine_id TEXT NOT NULL, title TEXT NOT NULL,
+                    state TEXT NOT NULL DEFAULT '{}', window TEXT NOT NULL DEFAULT '',
+                    position INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL)""")
+                self.db.execute("""CREATE TABLE IF NOT EXISTS window_state (
+                    key TEXT PRIMARY KEY, geometry TEXT NOT NULL)""")
                 columns = {row[1] for row in self.db.execute("PRAGMA table_info(items)")}
                 if "stage" not in columns:
                     self.db.execute("ALTER TABLE items ADD COLUMN stage TEXT")
@@ -147,6 +153,12 @@ class Store:
                 for column in ("source_digest", "original_cleanup"):
                     if column not in columns:
                         self.db.execute(f"ALTER TABLE items ADD COLUMN {column} TEXT")
+                job_columns = {row[1] for row in self.db.execute("PRAGMA table_info(jobs)")}
+                if "session_id" not in job_columns:
+                    self.db.execute("ALTER TABLE jobs ADD COLUMN session_id TEXT")
+                if "lane_position" not in job_columns:
+                    self.db.execute("ALTER TABLE jobs ADD COLUMN lane_position INTEGER")
+                self.db.execute("CREATE INDEX IF NOT EXISTS jobs_session ON jobs(session_id,created)")
                 self.db.execute(f"PRAGMA user_version={SCHEMA}")
         except BaseException:
             self.db.close()
@@ -159,11 +171,11 @@ class Store:
         self.db.execute("INSERT INTO events(job_id,item_id,time,state,message) VALUES (?,?,?,?,?)",
                         (job_id, item_id, now(), state, message))
 
-    def enqueue(self, title, adapter, specs):
+    def enqueue(self, title, adapter, specs, session_id=None):
         with self.db:
-            return self._enqueue(title, adapter, specs)
+            return self._enqueue(title, adapter, specs, session_id)
 
-    def _enqueue(self, title, adapter, specs):
+    def _enqueue(self, title, adapter, specs, session_id=None):
         """Insert inside the caller's transaction, including any undo relationship."""
         if adapter not in ("sample", "copy", "rename", "images", "video", "audio", "documents", "archives", "flatten", "workflow"):
             raise ValueError("This operation is not enabled yet.")
@@ -186,8 +198,13 @@ class Store:
                     or len({s["root"] for s in snapshots}) != 1):
                 raise ValueError("Folder jobs require unique sources/outputs inside one root.")
         job_id = uuid.uuid4().hex
-        self.db.execute("INSERT INTO jobs VALUES (?,?,?,?,?)",
-                        (job_id, title, adapter, now(), "queued"))
+        lane_position = self.db.execute(
+            "SELECT COALESCE(MAX(lane_position),0)+1 FROM jobs WHERE session_id=?",
+            (session_id,)).fetchone()[0]
+        self.db.execute(
+            "INSERT INTO jobs(id,title,adapter,created,state,session_id,lane_position)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (job_id, title, adapter, now(), "queued", session_id, lane_position))
         self.db.execute("INSERT INTO queue_order SELECT ?,COALESCE(MAX(position),0)+1 FROM queue_order", (job_id,))
         for index, spec in enumerate(snapshots):
             item_id = uuid.uuid4().hex
@@ -236,6 +253,51 @@ class Store:
             JOIN queue_order ON jobs.id=queue_order.job_id
             WHERE jobs.id NOT IN (SELECT child_job FROM workflow_links)
             ORDER BY position,created,jobs.id""")]
+
+    # -- session restore -------------------------------------------------
+    # Sessions keep view state only. Jobs reference a session id, so a closed or
+    # detached tab never owns or blocks its history.
+
+    def save_session(self, session_id, engine_id, title, state="{}", window="", position=0):
+        with self.db:
+            self.db.execute("""INSERT INTO sessions(id,engine_id,title,state,window,position,updated)
+                VALUES (?,?,?,?,?,?,?)
+                ON CONFLICT(id) DO UPDATE SET engine_id=excluded.engine_id,title=excluded.title,
+                    state=excluded.state,window=excluded.window,position=excluded.position,
+                    updated=excluded.updated""",
+                (session_id, engine_id, title, state, window, int(position), now()))
+        return session_id
+
+    def sessions(self):
+        return [dict(row) for row in self.db.execute(
+            "SELECT * FROM sessions ORDER BY position,id")]
+
+    def session(self, session_id):
+        row = self.db.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
+        return dict(row) if row else None
+
+    def delete_session(self, session_id):
+        with self.db:
+            self.db.execute("DELETE FROM sessions WHERE id=?", (session_id,))
+
+    def session_jobs(self, session_id):
+        return [dict(row) for row in self.db.execute(
+            "SELECT * FROM jobs WHERE session_id=? ORDER BY lane_position,created,id",
+            (session_id,))]
+
+    def save_window(self, key, geometry):
+        with self.db:
+            self.db.execute("""INSERT INTO window_state(key,geometry) VALUES (?,?)
+                ON CONFLICT(key) DO UPDATE SET geometry=excluded.geometry""",
+                (key, geometry))
+
+    def window_state(self):
+        return {row["key"]: row["geometry"] for row in self.db.execute(
+            "SELECT key,geometry FROM window_state")}
+
+    def delete_window(self, key):
+        with self.db:
+            self.db.execute("DELETE FROM window_state WHERE key=?", (key,))
 
     def move_waiting(self, job_id, direction):
         from .queue_history import move_waiting
