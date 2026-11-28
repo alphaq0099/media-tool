@@ -1,0 +1,505 @@
+# Media Tool v2 — design and stack decision
+
+Status: agreed direction, implementation in progress on `design-v2`.
+Reference prototype: `prototypes/redesign-v2/` (HTML mock + screenshots).
+Audience: maintainers implementing M1–M7.
+
+---
+
+## 1. Decisions
+
+| Area | Decision |
+|---|---|
+| Stack | Python 3.13 + PySide6 6.10 / Qt Widgets. Keep the existing runtime. |
+| Multi-use | Session tabs by default; a tab can detach into a real window and merge back. |
+| Jobs | One job lane per session. No global concurrency cap. Activity aggregates lanes. |
+| Engines | Plugin contracts in `core/`; discovery and trust in `engines/registry.py`. |
+| Live Archive | Native Python watcher in-app; `LiveArchive.ps1` stays a standalone CLI. |
+| Migration | Strangler: wrap existing engines, add sessions, then restyle screen by screen. |
+| WebEngine / QML | Optional, not planned. Only revisited if the Qt Widgets fidelity gate fails. |
+| Install size | Preference, not a hard requirement. Idle resource use is the hard requirement. |
+
+The one strict constraint: **no unnecessary resource use while idle.** One process, event-driven
+watchers, no polling loops, lazy imports, bounded caches, and no animation running when nothing
+is happening.
+
+---
+
+## 2. Stack decision
+
+### Chosen: Python + PySide6 Qt Widgets
+
+- The app already ships 87 modules, ~16.8k lines and 1,078 tests on this stack. The engines,
+  the SQLite job store, the plan → run → verify → commit contract and the PyInstaller bundle
+  all stay.
+- The prototype's look is reproducible in Qt Widgets: flat surfaces, 1 px borders, 6–14 px
+  radii, 32–34 px rows, SVG icons, QSS tokens and custom-painted controls.
+- No new runtime dependency, no embedded browser, no extra process per window.
+- Packaging stays PyInstaller directory bundle, currently ~Qt Essentials only.
+
+### Optional alternatives (kept open)
+
+| Option | When it would make sense | Cost |
+|---|---|---|
+| Qt WebEngine shell | If pixel parity with the HTML mock becomes a product requirement | +~100 MB, extra process, more idle RAM |
+| Qt Quick / QML | If spring-driven motion and 120 Hz interactions become central | Full UI rewrite, new runtime, new test strategy |
+
+Neither is planned. The style lab and the fidelity gate below decide whether Widgets is enough.
+The strict idle rule applies to both: an embedded WebEngine view that keeps a renderer alive
+while idle would fail the budget.
+
+### Language boundaries
+
+- **Python** — app, shell, sessions, job store, engine adapters.
+- **JSON** — engine manifests (`*.engine.json`), job specs, bridge protocol.
+- **PowerShell** — existing scripts in `C:\Users\LENOVO\scripts`, unchanged.
+- **Any language** — external engines that speak the manifest + JSONL bridge.
+
+The HTML/CSS/JS in `prototypes/` is a design artifact only. It does not ship.
+
+---
+
+## 3. Goals and non-goals
+
+### Goals
+
+1. A session-first UI that does not feel like a 2010s file utility.
+2. Several workspaces open at once, each with its own job.
+3. Add an engine (script or native) without editing core UI code.
+4. Keep the existing safety contract: read-only planning, immutable job spec, `.part` writes,
+   hash verification, atomic no-replace commit, journal.
+5. Stay responsive and quiet when idle.
+
+### Non-goals
+
+- A marketplace, auto-update, or network engine downloads.
+- Sandboxing PowerShell. Scripts are arbitrary code; the app shows permissions and pins hashes.
+- Re-implementing FFmpeg, 7-Zip, Tesseract or the existing engines.
+- Mobile or web builds.
+
+---
+
+## 4. Architecture
+
+### 4.1 Process and window model
+
+```
+AppContext (one per process)
+├── Settings / Theme tokens / Icons
+├── JobStore (SQLite, WAL, one writer per transaction)
+├── EngineRegistry
+├── WorkspaceManager
+│   ├── Window A (QMainWindow)
+│   │   ├── Session "Images"   ── JobLane
+│   │   └── Session "Video"    ── JobLane
+│   └── Window B (QMainWindow)
+│       └── Session "Live Archive" ── ServiceLane
+└── ActivityHub (read-only aggregation for the strip and drawer)
+```
+
+- One process. A second launch forwards its paths over `QLocalServer` to the running instance.
+- A **Session** owns view state only: engine id, inputs, settings draft, plan, filters,
+  scroll and selection. Jobs are global rows tagged with `session_id`.
+- A **JobLane** is a per-session queue and runner. Starting work in one tab never waits on
+  another. There is no global semaphore.
+- **Activity** is a projection over all lanes: running, queued, done, failed, services.
+  It never throttles anything; it reports.
+- Closing a tab with a running job offers *Keep running* (job continues, tab can be reopened)
+  or *Cancel*.
+- Detaching moves the session and its lane into a new top-level window. Jobs survive.
+
+### 4.2 Persistence
+
+- SQLite schema 23 adds `session_id` and lane position to jobs. Existing rows get `NULL` and
+  appear under Background/History.
+- WAL mode, short transactions, one connection per worker thread.
+- Session restore: open tabs, window geometry, inputs, settings draft, scroll position.
+  Interrupted jobs restore as interrupted and offer Retry.
+- `OwnerLock` (`queue.lock`) stays: one instance, many windows.
+
+### 4.3 Idle behaviour
+
+- No polling. `QFileSystemWatcher` for Live Archive; timers only while a job is active.
+- Lazy engine imports; registry reads manifests only, imports entry modules on first use.
+- Bounded thumbnail cache (64 MB LRU by default); release decoders when a tab is hidden.
+- No continuous animations. The live dot is static unless a watcher is actually receiving events.
+- Hidden tabs keep state but no paint timers.
+
+---
+
+## 5. Engine system
+
+### 5.1 Kinds
+
+| Kind | Lifecycle | Examples |
+|---|---|---|
+| `batch` | probe → validate → plan → run per item → finish | images, video, audio, documents, archives, rename |
+| `watcher` | validate → start → events → stop | Live Archive |
+| `tool` | one-shot utility view | dependency check, folder inspector |
+
+### 5.2 Manifest
+
+A built-in engine is a package under `media_tool/engines/builtin/<id>/` with `manifest.json`.
+A script engine is a `*.engine.json` sidecar next to the script.
+
+```json
+{
+  "api": 1,
+  "id": "live-archive",
+  "name": "Live Archive",
+  "version": "1.0.0",
+  "kind": "watcher",
+  "runtime": "native",
+  "entry": "media_tool.engines.builtin.live_archive",
+  "accepts": ["folder"],
+  "produces": ["archive"],
+  "permissions": ["fs.read", "fs.write", "process.spawn:7z"],
+  "settings": {
+    "watch_folder": {"type": "folder", "required": true},
+    "destination": {"type": "folder", "required": true},
+    "limit_mb": {"type": "number", "default": 0, "min": 0},
+    "password": {"type": "password", "secret": true},
+    "keep_originals": {"type": "boolean", "default": true},
+    "settle_seconds": {"type": "number", "default": 2, "min": 1, "max": 60}
+  }
+}
+```
+
+Rules:
+
+- `api` must match the registry's supported version.
+- `id` is unique across all roots; the first root wins and the conflict is reported.
+- `accepts` / `produces` drive workflow compatibility (`produces ∩ accepts`).
+- `settings` drives a generic form; built-ins may ship a richer `ui.py`.
+- `permissions` are shown in plain language before first run.
+- Script engines are hash-pinned (SHA-256). A changed script shows *Engine changed — review
+  permissions* before it runs.
+
+### 5.3 Python protocols
+
+```python
+class BatchEngine(Protocol):
+    def validate(self, settings: Mapping) -> list[Issue]: ...
+    def plan(self, inputs: Sequence[FileRecord], settings: Mapping, ctx: PlanContext) -> Plan: ...
+    def run(self, item: PlanItem, ctx: RunContext) -> ItemResult: ...
+
+class WatcherEngine(Protocol):
+    def validate(self, settings: Mapping) -> list[Issue]: ...
+    def start(self, settings: Mapping, ctx: ServiceContext) -> None: ...
+    def stop(self, ctx: ServiceContext) -> None: ...
+```
+
+`RunContext` exposes `progress`, `log`, `cancelled`, `temp_dir`, `emit`. `ServiceContext` adds
+`set_state("watching"|"paused"|"error")` and `set_stats(...)`.
+
+### 5.4 Script bridge
+
+JSON Lines over stdin/stdout, one supervised child process per run (or per watcher session).
+
+```
+host → script   {"type":"config","settings":{...}}
+                {"type":"secret","password":"..."}     # never argv, never env
+                {"type":"stop"}
+
+script → host   {"type":"state","value":"watching"}
+                {"type":"progress","done":3,"total":10}
+                {"type":"event","event":"archived","data":{...}}
+                {"type":"log","level":"info","message":"..."}
+                {"type":"result","ok":true}
+```
+
+- Stop is a graceful message, then job-object termination after 3 s. `process_tree.py` already
+  provides kill-on-close.
+- Passwords travel over stdin only. Never argv, environment, logs or history.
+- A small `MediaTool.Bridge.psm1` provides `Read-MtConfig`, `Write-MtEvent`, `Write-MtProgress`.
+
+### 5.5 Registry
+
+`media_tool/engines/registry.py` scans, in order:
+
+1. `media_tool/engines/builtin/`
+2. `engines/` next to the executable
+3. `%APPDATA%\MediaTool\engines`
+4. user-added script folders (for example `C:\Users\LENOVO\scripts`)
+
+It validates the manifest, resolves the entry, records a status (`ready`, `disabled`, `broken`)
+with a diagnostic, and never raises into startup. Duplicate ids keep the first and report the
+conflict. `reload()` is explicit; no background filesystem scanning.
+
+---
+
+## 6. Design system
+
+### 6.1 Principles
+
+- Flat surfaces, 1 px borders, no gradients except the app mark.
+- One accent. Color carries state, not decoration.
+- Dense but calm: 32–34 px rows, 12–14 px body text.
+- Motion explains change, never decorates. Nothing moves while idle.
+- The UI answers "what am I about to do" before "what can this app do".
+
+### 6.2 Color tokens
+
+| Token | Dark | Light |
+|---|---|---|
+| `bg` | `#0f1114` | `#eef1f5` |
+| `surface` | `#171a1e` | `#ffffff` |
+| `surface_2` | `#1d2126` | `#f3f6f9` |
+| `surface_3` | `#252a31` | `#e8edf2` |
+| `border` | `#282e35` | `#e0e6ec` |
+| `border_2` | `#39414a` | `#cbd4de` |
+| `text` | `#e9edf2` | `#12161b` |
+| `text_2` | `#a2adba` | `#59636f` |
+| `text_3` | `#6d7885` | `#8b96a3` |
+| `accent` | `#2dd4bf` | `#0f766e` |
+| `accent_ink` | `#04211e` | `#ffffff` |
+| `accent_soft` | `rgba(45,212,191,0.12)` | `rgba(13,148,136,0.10)` |
+| `accent_line` | `rgba(45,212,191,0.35)` | `rgba(13,148,136,0.30)` |
+| `danger` | `#f87171` | `#dc2626` |
+| `warn` | `#fbbf24` | `#b45309` |
+| `ok` | `#34d399` | `#059669` |
+| `info` | `#60a5fa` | `#2563eb` |
+| `mark_a` / `mark_b` | `#2dd4bf` / `#0e7490` | `#14b8a6` / `#0f766e` |
+
+Rules: text on `accent` uses `accent_ink`; never place `text_3` below 11 px; focus ring is a
+2 px `accent` outline (or a 1 px accent border plus 3 px `accent_soft` halo where outline is
+unavailable).
+
+### 6.3 Typography
+
+Family: `Segoe UI Variable Text` → `Segoe UI` → `Inter` → system sans. Mono:
+`Cascadia Code` → `JetBrains Mono` → `Consolas`. No bundled fonts.
+
+| Role | Size / weight | Usage |
+|---|---|---|
+| Title | 15 px / 650 | Session title, sheet title |
+| Body | 13 px / 400 | Default |
+| Body strong | 13 px / 600 | Row names, values |
+| Small | 11.5 px / 400 | Secondary lines, hints |
+| Label | 11 px / 700, uppercase, 0.06 em | Section labels |
+| Mono | 11.5 px / 400 | Paths, sizes, percentages |
+| Badge | 10.5 px / 700 mono | Counts, extension tags |
+
+QSS has no `letter-spacing` or `text-transform`; apply both in code (`QFont.setLetterSpacing`,
+uppercase strings).
+
+### 6.4 Spacing, radius, elevation
+
+- Spacing scale: 4, 8, 12, 16, 24, 32. Control height 30–32. Row height 34.
+- Radius: 6 controls, 8 chips/segments, 10 cards, 12 sheets, 14 windows.
+- Elevation: surfaces + 1 px borders. Shadows only on floating layers (sheet, palette,
+  detached window, toast). Never on rows or cards.
+- Hit targets: 30 px minimum for icon buttons, 26 px for chips.
+
+### 6.5 Motion
+
+| Interaction | Duration | Curve |
+|---|---|---|
+| Hover / press | 120 ms | ease-out |
+| Expand / collapse | 180 ms | ease-out |
+| Sheet, palette | 220 ms | cubic-bezier(.2,.7,.2,1) ≈ OutCubic |
+| Progress | 300 ms linear | linear |
+| Theme change | none | instant |
+
+No animation while idle. Honour a `reduce motion` setting by setting all durations to 0.
+
+### 6.6 Components
+
+| Component | Spec | States |
+|---|---|---|
+| Button | h 32, r 8, 12.5/550; primary = accent fill | hover, pressed (1 px down), focus, disabled |
+| Ghost button | transparent, text_2 | hover surface_2 |
+| Icon button | 30×30, r 8, 16 px icon | hover surface_2, focus ring |
+| Chip | h 26, r 7, 11.5 px, 1 px border | default, accent, warn |
+| Segmented | track surface_2, r 8, 2 px padding, active surface | active, hover |
+| Switch | 36×20, r 99, knob 14 | off, on, focus, disabled |
+| Field | label 11.5, control h 32, r 8 | default, focus (accent border + halo), error |
+| Combo | as field, chevron right 10 px | open, focus |
+| Table | header 30, row 34, no grid, hover surface_2, selected accent_soft | selected, hover, issue |
+| Tab | h 32, r 8, active surface_3 + border, 2 px progress line | active, hover, running |
+| Activity chip | h 26, r 7, mini bar 54×3, mono % | running, queued, watching, paused |
+| Sheet | right, min(560, 92vw), scrim 50% | opening, open |
+| Palette | 560 wide, top 14vh, r 14 | open, filtered |
+| Toast | top-center 58 px, r 10, auto-dismiss 2.6 s | info, success, error |
+| Rail | 52 wide, button 34, active accent_soft + 2 px bar | active, hover |
+
+### 6.7 Layout
+
+```
+Titlebar 48   brand · tabs · actions
+Rail 52       icon rail (new sessions, engines, settings)
+Session head 61
+Body          canvas (1fr) · inspector 312
+Run bar 54
+Activity 38 collapsed · up to 44vh expanded
+```
+
+Window minimum: 1024×700. At < 1180 px the inspector narrows to 278; the archive grid stacks.
+
+### 6.8 Icons
+
+One stroke set, 1.7 px, 24×24 viewBox, rendered at 14/16/20 px. SVG only, no emoji.
+Icons are tinted from tokens at render time.
+
+### 6.9 Accessibility
+
+- Keyboard: `Ctrl+K` palette, `Ctrl+T` new session, `Ctrl+W` close, `Ctrl+Tab` cycle,
+  `Alt+1…9` jump, `Esc` closes layers, `Enter` runs the primary action.
+- Focus is always visible. Every icon-only button has an accessible name.
+- Contrast: body text ≥ 4.5:1, large text ≥ 3:1. Light accent was darkened to `#0f766e`
+  for this reason.
+- Status is never color-only: add text or an icon.
+- Reduced motion setting honoured.
+
+---
+
+## 7. Qt fidelity
+
+### 7.1 Expected
+
+90–95 % of the mock in the client area. Content, spacing, color, type, icons and states map
+directly. The style lab measures this with a screenshot diff.
+
+### 7.2 Known gaps
+
+| Mock feature | Qt approach | Impact |
+|---|---|---|
+| Backdrop blur | flat 50 % scrim | invisible in practice |
+| Box shadows | `QGraphicsDropShadowEffect` on 3–4 floating widgets only | low cost |
+| CSS transitions | `QPropertyAnimation` per property | same feel, more code |
+| CSS variables | tokens → generated QSS | none |
+| `letter-spacing`, `text-transform` | QFont / uppercase strings | none |
+| Overlay scrollbars | styled 10 px bars | minor |
+| Tabs in the title bar | frameless window + custom chrome | see 7.3 |
+
+### 7.3 Window chrome
+
+Phase 1: native Windows frame, custom tab row as the first client row. Robust, 2 days.
+Phase 2: frameless window with custom drag, resize, maximize and Windows 11 snap. 1–2 weeks,
+kept behind a setting with native as fallback.
+
+The style lab uses a native frame and grabs the client area for comparison, so the tab row
+can be evaluated without committing to custom chrome.
+
+### 7.4 Fidelity gate
+
+- Reference shots: `prototypes/redesign-v2/shots/` at 1440×900 and 1024×760.
+- Lab renders the same states offscreen and writes a diff + side-by-side image.
+- Gate: structural geometry checks must pass; **structure difference ≤ 2 %** of the content
+  area. "Structure" means changed pixels outside text/icon ink, so browser and Qt font
+  rasterisation do not count against the design. Raw pixel difference is still reported.
+- The comparison runs three sizes/themes; all three pass. See 7.5.
+
+### 7.5 Style lab (M0.5)
+
+The lab is real Qt code, not a mock-up: `src/media_tool/lab/` composes the Images session from
+`design/primitives.py` and `design/shell.py` with the same tokens the production shell will use.
+
+```powershell
+# interactive, with theme toggle
+python -m media_tool.lab
+
+# render one screenshot
+.venv\Scripts\python.exe -m media_tool.lab --screenshot out.png --theme dark --size 1440x900
+
+# render + compare with the prototype (writes <name>-side.png, <name>-diff.png, <name>.json)
+.venv\Scripts\python.exe scripts\capture_design_lab.py --theme dark `
+  --ref prototypes\redesign-v2\shots\01-images-dark.png --out artifacts\lab\dark-1440.png
+
+# geometry + render tests
+.venv\Scripts\python.exe -m pytest tests\test_style_lab.py -q
+```
+
+Measured results (1 px = 1 CSS px, offscreen, `QT_SCALE_FACTOR=1`):
+
+| Render | Reference | Structure diff | Raw diff | Text ink share |
+|---|---|---|---|---|
+| 1440×900 dark | `01-images-dark.png` | **0.11 %** | 4.88 % | 14.3 % |
+| 1440×900 light | `08-images-light.png` | **0.23 %** | 4.80 % | 14.1 % |
+| 1024×760 dark | `09-narrow-1024.png` | **0.19 %** | 7.64 % | 20.1 % |
+
+The raw difference is almost entirely glyph rasterisation: Chromium advances glyphs
+fractionally, Qt's font engine rounds them, so words drift by a few pixels inside otherwise
+identical boxes. The diff images show layout, borders, fills and icons aligning (all remaining
+marks are text). Common causes are documented rather than chased further, because the fix
+would be a different text renderer, not a design change.
+
+Two responsive rules came out of the calibration and are implemented: the inspector narrows
+to 278 px below 1180 px wide (the prototype has no other reflow), and windows at or below
+800 px tall use the compact session head (53 px) and drop zone (62 px, 34 px icon).
+
+The lab deliberately renders a plain client-area widget (no native frame) so screenshots match
+the browser 1:1. Production starts with the native frame plus the tab row as its first client
+row, per 7.3.
+
+---
+
+## 8. Performance budget
+
+| Metric | Target |
+|---|---|
+| Idle CPU, 3 tabs, no job | < 0.5 % average over 60 s |
+| Idle RSS, 3 tabs | < 100 MB |
+| Extra tab | < 8 MB |
+| Startup to first paint | ≤ current + 15 % |
+| Watch folder idle | 0 polls; OS events only |
+| Cache | 64 MB thumbnails, LRU |
+
+Measurement: existing `--benchmark-ready` hook plus a 60 s idle sampler in CI on Windows.
+Any timer that fires while idle is a defect.
+
+---
+
+## 9. Migration
+
+| Milestone | Deliverable |
+|---|---|
+| M0 | This document, baselines, reference shots |
+| M0.5 | Style lab: tokens + Images session in Qt + screenshot diff harness — **done**, see 7.5 |
+| M1 | `core/` contracts, `engines/registry.py`, wrap the seven built-in engines, contract tests |
+| M2 | AppContext, Session, JobLane, TabHost, detach, Activity, single-instance IPC, schema 23 |
+| M3 | New shell: titlebar, rail, Home, run bar, inspector, sheet, palette; Images + Video |
+| M4 | Engine manager, schema forms, script bridge, sample engines |
+| M5 | Live Archive watcher: safety, UI, journal, tray option |
+| M6 | Audio, Documents, Archives, Rename, Folders; accessibility; performance |
+| M7 | Full test pass, packaged smoke, measurements, release |
+
+M2 delivers the multi-use feeling before the repaint. The existing `Workspace` stays as a
+compatibility facade while screens migrate.
+
+---
+
+## 10. Testing
+
+- Existing pytest suite must stay green at every milestone.
+- New: registry contract tests (manifest, discovery, duplicates, broken entries, hash pin) —
+  `tests/test_engine_registry.py`.
+- New: style-lab tests — shell geometry at 1440/1024, compact mode, non-blank render, theme
+  switch, structure gate — `tests/test_style_lab.py`.
+- New: engine protocol tests using the wrapped built-ins.
+- New: screenshot diff harness (`scripts/capture_design_lab.py`), run manually; the gate test
+  runs automatically when the local prototype shots exist.
+- Manual: keyboard-only pass, 125/150/200 % DPI, light/dark, reduce motion.
+
+---
+
+## 11. Risks
+
+| Risk | Mitigation |
+|---|---|
+| UI tests assert current widget structure | Keep `Workspace` facade; migrate tests per screen |
+| Custom chrome breaks snap/DPI | Phase 2 only, native fallback, per-monitor DPI tests |
+| Registry loads untrusted scripts | Hash pin, permission prompt, no auto-run, no network |
+| Concurrent jobs thrash old machines | User-controlled; Activity shows load; no hidden cap |
+| Idle regressions | Idle sampler in CI; no polling rule in review |
+| Scope creep into a rewrite | Strangler order; engines wrapped, not rewritten |
+
+---
+
+## 12. Open decisions
+
+1. Custom chrome in M3 or after M7 — depends on the style lab result.
+2. Tray mode for watchers — off by default; decide in M5.
+3. Split view (two sessions side by side) — after M3, only if requested.
+4. Whether `LiveArchive.ps1` is refactored into functions shared with the native watcher,
+   or kept as an independent CLI.

@@ -1,0 +1,1041 @@
+"""Shell pieces: title bar, tabs, rail, input table, inspector, run bar, activity."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable, Sequence
+
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtGui import (
+    QColor,
+    QFontMetrics,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QRadialGradient,
+)
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from . import icons
+from .fonts import font
+from .primitives import (
+    Button,
+    CheckBox,
+    Chip,
+    Dot,
+    ElidedLabel,
+    IconButton,
+    LiveChip,
+    Mark,
+    PrimaryRunButton,
+    ProgressBar,
+    RangeField,
+    Segmented,
+    SelectField,
+    SwitchRow,
+    TextField,
+    label,
+    repolish,
+    tint,
+)
+from .tokens import SIZES, Theme, qcolor
+
+
+# --------------------------------------------------------------------------- tabs
+@dataclass
+class Tab:
+    id: str
+    label: str
+    icon: str
+    badge: str | None = None
+    dot: bool = False
+    running: bool = False
+    progress: float = 0.0
+
+
+class TabStrip(QWidget):
+    tabSelected = Signal(str)
+    tabClosed = Signal(str)
+    addRequested = Signal()
+
+    def __init__(self, theme: Theme):
+        super().__init__()
+        self.theme = theme
+        self._tabs: list[Tab] = []
+        self._active = ""
+        self._hover: str | None = None
+        self._hover_close: str | None = None
+        self._hover_add = False
+        self._rects: dict[str, QRectF] = {}
+        self._close_rects: dict[str, QRectF] = {}
+        self._add_rect = QRectF()
+        self.setMouseTracking(True)
+        self.setFixedHeight(48)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def set_tabs(self, tabs: Sequence[Tab], active: str) -> None:
+        self._tabs = list(tabs)
+        self._active = active
+        self.update()
+
+    def set_active(self, tab_id: str) -> None:
+        self._active = tab_id
+        self.update()
+
+    def set_progress(self, tab_id: str, progress: float) -> None:
+        for tab in self._tabs:
+            if tab.id == tab_id:
+                tab.progress = progress
+                tab.running = progress > 0.0
+        self.update()
+
+    def _tab_width(self, tab: Tab) -> float:
+        metrics = QFontMetrics(font(12.5, 500))
+        width = 10 + 14 + 7 + metrics.horizontalAdvance(tab.label) + 9
+        if tab.badge is not None:
+            badge_metrics = QFontMetrics(font(10.5, 600, mono=True))
+            width += 6 + max(20, badge_metrics.horizontalAdvance(tab.badge) + 10)
+        if tab.dot:
+            width += 6 + 6
+        width += 6 + 16 + 9
+        return min(190.0, width)
+
+    def _layout(self) -> None:
+        self._rects.clear()
+        self._close_rects.clear()
+        x = 2.0
+        top = (self.height() - 32) / 2
+        for tab in self._tabs:
+            width = self._tab_width(tab)
+            rect = QRectF(x, top, width, 32)
+            self._rects[tab.id] = rect
+            self._close_rects[tab.id] = QRectF(rect.right() - 9 - 16, top + 8, 16, 16)
+            x += width + 4
+        self._add_rect = QRectF(x, (self.height() - 30) / 2, 30, 30)
+
+    def _hit(self, point) -> tuple[str | None, bool]:
+        for tab_id, rect in self._rects.items():
+            if rect.contains(point):
+                return tab_id, self._close_rects[tab_id].contains(point)
+        return None, False
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        tab_id, close = self._hit(event.position())
+        add = self._add_rect.contains(event.position())
+        changed = (tab_id, close, add) != (self._hover, self._hover_close, self._hover_add)
+        self._hover, self._hover_close, self._hover_add = tab_id, (tab_id if close else None), add
+        if close or add:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        elif tab_id:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+        else:
+            self.unsetCursor()
+        if changed:
+            self.update()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._hover = None
+        self._hover_close = None
+        self._hover_add = False
+        self.unsetCursor()
+        self.update()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        point = event.position()
+        if self._add_rect.contains(point):
+            self.addRequested.emit()
+            return
+        tab_id, close = self._hit(point)
+        if tab_id is None:
+            return
+        if close:
+            self.tabClosed.emit(tab_id)
+        else:
+            self.tabSelected.emit(tab_id)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        self._layout()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for tab in self._tabs:
+            rect = self._rects[tab.id]
+            active = tab.id == self._active
+            hover = tab.id == self._hover and not active
+            if active:
+                painter.setPen(qcolor(self.theme.border))
+                painter.setBrush(qcolor(self.theme.surface_3))
+                painter.drawRoundedRect(rect, 8, 8)
+            elif hover:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(qcolor(self.theme.surface_2))
+                painter.drawRoundedRect(rect, 8, 8)
+
+            icon_colour = self.theme.accent if active else self.theme.text_3
+            painter.drawPixmap(int(rect.x() + 10), int(rect.y() + 9), icons.pixmap(tab.icon, icon_colour, 14))
+            text_colour = self.theme.text if active else self.theme.text_2
+            painter.setPen(qcolor(text_colour))
+            painter.setFont(font(12.5, 500))
+            text_x = rect.x() + 10 + 14 + 7
+            badge_width = 0.0
+            if tab.badge is not None:
+                badge_metrics = QFontMetrics(font(10.5, 600, mono=True))
+                badge_width = max(20, badge_metrics.horizontalAdvance(tab.badge) + 10)
+            dot_width = 12.0 if tab.dot else 0.0
+            close_width = 16 + 6
+            text_width = rect.width() - (text_x - rect.x()) - badge_width - dot_width - close_width - 9
+            metrics = QFontMetrics(font(12.5, 500))
+            text = metrics.elidedText(tab.label, Qt.TextElideMode.ElideRight, int(max(0, text_width)))
+            painter.drawText(
+                QRectF(text_x, rect.y(), text_width, rect.height()),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                text,
+            )
+            cursor = text_x + min(text_width, metrics.horizontalAdvance(text)) + 6
+            if tab.badge is not None:
+                badge_rect = QRectF(cursor, rect.y() + 8, badge_width, 16)
+                if active:
+                    painter.setPen(qcolor(self.theme.accent_line))
+                    painter.setBrush(qcolor(self.theme.accent_soft))
+                else:
+                    painter.setPen(qcolor(self.theme.border))
+                    painter.setBrush(qcolor(self.theme.surface))
+                painter.drawRoundedRect(badge_rect, 5, 5)
+                painter.setFont(font(10.5, 600, mono=True))
+                painter.setPen(qcolor(self.theme.accent if active else self.theme.text_2))
+                painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, tab.badge)
+                cursor += badge_width + 6
+            if tab.dot:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(qcolor(self.theme.accent))
+                painter.drawEllipse(QRectF(cursor, rect.y() + 13, 6, 6))
+
+            close_rect = self._close_rects[tab.id]
+            if self._hover_close == tab.id:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(qcolor(self.theme.border_2))
+                painter.drawRoundedRect(close_rect, 4, 4)
+            painter.setPen(QPen(qcolor(self.theme.text if self._hover_close == tab.id else self.theme.text_3), 1.4))
+            painter.drawLine(
+                close_rect.x() + 5, close_rect.y() + 5,
+                close_rect.right() - 5, close_rect.bottom() - 5,
+            )
+            painter.drawLine(
+                close_rect.right() - 5, close_rect.y() + 5,
+                close_rect.x() + 5, close_rect.bottom() - 5,
+            )
+
+            if tab.running:
+                line = QRectF(rect.x() + 9, rect.bottom() - 4, (rect.width() - 18) * tab.progress, 2)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(qcolor(self.theme.accent))
+                painter.drawRoundedRect(line, 1, 1)
+
+        if self._hover_add:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(qcolor(self.theme.surface_2))
+            painter.drawRoundedRect(self._add_rect, 8, 8)
+        painter.drawPixmap(
+            int(self._add_rect.x() + 7),
+            int(self._add_rect.y() + 7),
+            icons.pixmap("plus", self.theme.text if self._hover_add else self.theme.text_3, 16),
+        )
+        painter.end()
+
+
+class TitleBar(QFrame):
+    themeToggle = Signal()
+    paletteRequested = Signal()
+    detachRequested = Signal()
+
+    def __init__(self, theme: Theme):
+        super().__init__()
+        self.theme = theme
+        self.setObjectName("TitleBar")
+        self.setFixedHeight(SIZES["titlebar"])
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 0, 10, 0)
+        row.setSpacing(10)
+
+        brand = QWidget()
+        brand_row = QHBoxLayout(brand)
+        brand_row.setContentsMargins(0, 0, 6, 0)
+        brand_row.setSpacing(8)
+        brand_row.addWidget(Mark(theme))
+        brand_row.addWidget(label("Media Tool", size=13, weight=650, name="BrandName", color=theme.text))
+        row.addWidget(brand)
+
+        self.tabs = TabStrip(theme)
+        row.addWidget(self.tabs, 1)
+
+        actions = QHBoxLayout()
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(2)
+        search = IconButton(theme, "search", tooltip="Command palette — Ctrl+K")
+        search.clicked.connect(self.paletteRequested)
+        detach = IconButton(theme, "detach", tooltip="Detach current tab to a window")
+        detach.clicked.connect(self.detachRequested)
+        theme_button = IconButton(
+            theme,
+            "sun" if theme.name == "dark" else "moon",
+            tooltip="Toggle theme",
+        )
+        theme_button.clicked.connect(self.themeToggle)
+        settings = IconButton(theme, "settings", tooltip="Settings")
+        for button in (search, detach, theme_button, settings):
+            actions.addWidget(button)
+        row.addLayout(actions)
+
+
+# --------------------------------------------------------------------------- rail
+class RailButton(QAbstractButton):
+    def __init__(self, theme: Theme, name: str, tooltip: str, active: bool = False):
+        super().__init__()
+        self.theme = theme
+        self.name = name
+        self._active = active
+        self._hover = False
+        self.setFixedSize(34, 34)
+        self.setToolTip(tooltip)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def set_active(self, value: bool) -> None:
+        self._active = value
+        self.update()
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._hover = False
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self._active:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(qcolor(self.theme.accent_soft))
+            painter.drawRoundedRect(QRectF(0, 0, 34, 34), 9, 9)
+        elif self._hover:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(qcolor(self.theme.surface_2))
+            painter.drawRoundedRect(QRectF(0, 0, 34, 34), 9, 9)
+        colour = self.theme.accent if self._active else (
+            self.theme.text if self._hover else self.theme.text_3
+        )
+        painter.drawPixmap(9, 9, icons.pixmap(self.name, colour, 16))
+        painter.end()
+
+
+class Rail(QFrame):
+    selected = Signal(str)
+
+    def __init__(self, theme: Theme):
+        super().__init__()
+        self.theme = theme
+        self.setObjectName("Rail")
+        self.setFixedWidth(SIZES["rail"])
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 10, 0, 10)
+        column.setSpacing(4)
+        column.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        self._buttons: list[RailButton] = []
+        self._by_key: dict[str, RailButton] = {}
+        entries = [
+            ("home", "grid", "Home", False),
+            ("images", "image", "Images", True),
+            ("video", "film", "Video", False),
+            ("audio", "sliders", "Audio", False),
+            ("documents", "folder", "Documents", False),
+            ("archive", "archive", "Archives", False),
+        ]
+        for key, icon, tooltip, active in entries:
+            button = RailButton(theme, icon, tooltip, active)
+            button.clicked.connect(lambda _=False, value=key: self._select(value))
+            column.addWidget(button, 0, Qt.AlignmentFlag.AlignHCenter)
+            self._buttons.append(button)
+            self._by_key[key] = button
+
+        separator = QFrame()
+        separator.setObjectName("RailSep")
+        separator.setFixedSize(22, 1)
+        column.addWidget(separator, 0, Qt.AlignmentFlag.AlignHCenter)
+        column.addSpacing(2)
+
+        engines = RailButton(theme, "bolt", "Engines & plugins")
+        column.addWidget(engines, 0, Qt.AlignmentFlag.AlignHCenter)
+        column.addStretch(1)
+        settings = RailButton(theme, "settings", "Settings")
+        column.addWidget(settings, 0, Qt.AlignmentFlag.AlignHCenter)
+
+    def _select(self, key: str) -> None:
+        for button in self._buttons:
+            button.set_active(False)
+        if key in self._by_key:
+            self._by_key[key].set_active(True)
+        self.selected.emit(key)
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for button in self._buttons:
+            if button._active:
+                centre = button.geometry().center().y()
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(qcolor(self.theme.accent))
+                painter.drawRoundedRect(QRectF(0, centre - 9, 2, 18), 1, 1)
+                break
+        painter.end()
+
+
+# --------------------------------------------------------------------------- drop zone
+class DropZone(QFrame):
+    def __init__(self, theme: Theme, title: str, subtitle: str, actions: Sequence[QWidget]):
+        super().__init__()
+        self.theme = theme
+        self._hover = False
+        self.setFixedHeight(SIZES["dropzone"])
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(16, 16, 16, 16)
+        row.setSpacing(14)
+        self._row = row
+
+        icon_box = QFrame()
+        icon_box.setObjectName("DzIcon")
+        icon_box.setFixedSize(40, 40)
+        self._icon_box = icon_box
+        icon_layout = QVBoxLayout(icon_box)
+        icon_layout.setContentsMargins(0, 0, 0, 0)
+        self._icon = icons_pixmap_label(theme, "upload", 20, theme.accent)
+        icon_layout.addWidget(self._icon, 0, Qt.AlignmentFlag.AlignCenter)
+        row.addWidget(icon_box)
+
+        text = QVBoxLayout()
+        text.setContentsMargins(0, 0, 0, 0)
+        text.setSpacing(2)
+        text.addWidget(label(title, size=13, weight=600, name="DzTitle", color=theme.text))
+        text.addWidget(label(subtitle, size=11.5, name="DzSub", color=theme.text_3))
+        row.addLayout(text)
+        row.addStretch(1)
+
+        action_row = QHBoxLayout()
+        action_row.setContentsMargins(0, 0, 0, 0)
+        action_row.setSpacing(8)
+        for widget in actions:
+            action_row.addWidget(widget)
+        row.addLayout(action_row)
+
+    def set_compact(self, compact: bool) -> None:
+        """Short windows use the prototype's max-height:800px spacing."""
+        self.setFixedHeight(SIZES["dropzone_compact" if compact else "dropzone"])
+        margin = 11 if compact else 16
+        self._row.setContentsMargins(14, margin, 14, margin)
+        side = 34 if compact else 40
+        self._icon_box.setFixedSize(side, side)
+        glyph = 18 if compact else 20
+        self._icon.setPixmap(icons.pixmap("upload", self.theme.accent, glyph))
+        self._icon.setFixedSize(glyph, glyph)
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._hover = False
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5), 14, 14)
+        # The prototype's radial is an ellipse anchored at the top-left corner;
+        # a circle sized to the zone height is the closest cheap equivalent.
+        gradient = QRadialGradient(0, 0, max(self.height() * 1.4, 1))
+        gradient.setColorAt(0.0, qcolor(self.theme.accent_soft))
+        transparent = qcolor(self.theme.accent_soft)
+        transparent.setAlpha(0)
+        gradient.setColorAt(0.55, transparent)
+        painter.fillPath(path, gradient)
+        pen = QPen(qcolor(self.theme.accent_line if self._hover else self.theme.border_2), 1.5)
+        pen.setStyle(Qt.PenStyle.DashLine)
+        pen.setDashPattern([4, 3])
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(path)
+        painter.end()
+
+
+def icons_pixmap_label(theme: Theme, name: str, size: int, color: str) -> QLabel:
+    widget = QLabel()
+    widget.setPixmap(icons.pixmap(name, color, size))
+    widget.setFixedSize(size, size)
+    return widget
+
+
+# --------------------------------------------------------------------------- table
+class FileRow(QWidget):
+    def __init__(
+        self,
+        theme: Theme,
+        *,
+        name: str,
+        extension: str,
+        size: str,
+        detail: str,
+        selected: bool = False,
+        note: str = "",
+        on_remove: Callable[[], None] | None = None,
+    ):
+        super().__init__()
+        self.setObjectName("FileRow")
+        self.setProperty("selected", selected)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.setFixedHeight(SIZES["row"])
+        grid = QGridLayout(self)
+        grid.setContentsMargins(12, 0, 12, 0)
+        grid.setSpacing(10)
+        grid.setColumnMinimumWidth(0, 22)
+        grid.setColumnMinimumWidth(2, 84)
+        grid.setColumnMinimumWidth(3, 96)
+        grid.setColumnMinimumWidth(4, 26)
+        grid.setColumnStretch(1, 1)
+
+        check = CheckBox(theme, selected)
+        grid.addWidget(check, 0, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+
+        identity = QHBoxLayout()
+        identity.setContentsMargins(0, 0, 0, 0)
+        identity.setSpacing(9)
+        badge = label(
+            extension.upper(),
+            size=8.5,
+            weight=700,
+            mono=True,
+            name="ExtBadge",
+            color=theme.text_2,
+            align=Qt.AlignmentFlag.AlignCenter,
+        )
+        badge.setFixedSize(22, 22)
+        identity.addWidget(badge)
+        name_row = QHBoxLayout()
+        name_row.setContentsMargins(0, 0, 0, 0)
+        name_row.setSpacing(6)
+        name_row.addWidget(ElidedLabel(name, theme, size=12.5), 0)
+        if note:
+            name_row.addWidget(label(note, size=12.5, name="FileNote", color=theme.text_3))
+        name_row.addStretch(1)
+        identity.addLayout(name_row, 1)
+        grid.addLayout(identity, 0, 1)
+
+        grid.addWidget(
+            label(size, size=11.5, mono=True, name="Cell", color=theme.text_3,
+                  align=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+            0, 2,
+        )
+        grid.addWidget(
+            label(detail, size=11.5, mono=True, name="Cell", color=theme.text_3,
+                  align=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+            0, 3,
+        )
+        self._remove = IconButton(theme, "x", size=14, box=22)
+        self._remove.setVisible(False)
+        if on_remove:
+            self._remove.clicked.connect(on_remove)
+        grid.addWidget(self._remove, 0, 4, Qt.AlignmentFlag.AlignCenter)
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._remove.setVisible(True)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._remove.setVisible(False)
+
+
+class FileTable(QFrame):
+    def __init__(self, theme: Theme, columns: Sequence[str], rows: Sequence[dict]):
+        super().__init__()
+        self.theme = theme
+        self.setObjectName("TableCard")
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+
+        header = QWidget()
+        header.setObjectName("TableHeader")
+        header.setFixedHeight(SIZES["table_header"])
+        head = QGridLayout(header)
+        head.setContentsMargins(12, 0, 12, 0)
+        head.setSpacing(10)
+        head.setColumnMinimumWidth(0, 32)
+        head.setColumnMinimumWidth(2, 84)
+        head.setColumnMinimumWidth(3, 96)
+        head.setColumnMinimumWidth(4, 26)
+        head.setColumnStretch(1, 1)
+        for position, text in enumerate(columns):
+            alignment = (
+                Qt.AlignmentFlag.AlignLeft
+                if position == 0
+                else Qt.AlignmentFlag.AlignRight
+            )
+            head.addWidget(
+                label(
+                    text.upper(),
+                    size=10.5,
+                    weight=700,
+                    name="HeaderCell",
+                    color=theme.text_3,
+                    spacing=0.5,
+                    align=alignment | Qt.AlignmentFlag.AlignVCenter,
+                ),
+                0,
+                1 + position,
+            )
+        column.addWidget(header)
+
+        scroll = QScrollArea()
+        scroll.setObjectName("TableScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body = QWidget()
+        body.setObjectName("TableBody")
+        body_column = QVBoxLayout(body)
+        body_column.setContentsMargins(0, 0, 0, 0)
+        body_column.setSpacing(0)
+        for row in rows:
+            body_column.addWidget(FileRow(theme, **row))
+        body_column.addStretch(1)
+        scroll.setWidget(body)
+        column.addWidget(scroll, 1)
+
+
+# --------------------------------------------------------------------------- inspector
+class GroupHeader(QWidget):
+    clicked = Signal()
+
+    def __init__(self, theme: Theme, title: str):
+        super().__init__()
+        self.theme = theme
+        self._collapsed = False
+        self.setFixedHeight(29)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 2, 0, 10)
+        row.setSpacing(6)
+        row.addWidget(label(title, size=12, weight=600, name="GroupTitle", color=theme.text))
+        row.addStretch(1)
+        self._chevron = QLabel()
+        self._chevron.setPixmap(icons.pixmap("chev", theme.text_3, 14))
+        self._chevron.setFixedSize(14, 14)
+        row.addWidget(self._chevron)
+
+    def set_collapsed(self, collapsed: bool) -> None:
+        self._collapsed = collapsed
+        self._chevron.setPixmap(
+            icons.rotated("chev", self.theme.text_3, 14, -90)
+            if collapsed
+            else icons.pixmap("chev", self.theme.text_3, 14)
+        )
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+
+
+class Group(QWidget):
+    def __init__(self, theme: Theme, title: str, *, collapsed: bool = False):
+        super().__init__()
+        self.setObjectName("Group")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 10, 0, 10)
+        column.setSpacing(0)
+        self.header = GroupHeader(theme, title)
+        column.addWidget(self.header)
+        self.body = QWidget()
+        self.body_layout = QVBoxLayout(self.body)
+        self.body_layout.setContentsMargins(0, 0, 0, 0)
+        self.body_layout.setSpacing(0)
+        column.addWidget(self.body)
+        self.header.clicked.connect(self.toggle)
+        if collapsed:
+            self.set_collapsed(True)
+
+    def toggle(self) -> None:
+        self.set_collapsed(not self.header._collapsed)
+
+    def set_collapsed(self, collapsed: bool) -> None:
+        self.header.set_collapsed(collapsed)
+        self.body.setVisible(not collapsed)
+
+    def add(self, widget: QWidget, *, gap: int = 12) -> None:
+        self.body_layout.addWidget(widget)
+        if gap:
+            self.body_layout.addSpacing(gap)
+
+
+class Inspector(QFrame):
+    def __init__(self, theme: Theme):
+        super().__init__()
+        self.theme = theme
+        self.setObjectName("Inspector")
+        self.setFixedWidth(SIZES["inspector"])
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        scroll = QScrollArea()
+        scroll.setObjectName("InspectorScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        body = QWidget()
+        body.setObjectName("InspectorBody")
+        self.column = QVBoxLayout(body)
+        self.column.setContentsMargins(16, 14, 16, 20)
+        self.column.setSpacing(4)
+
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 13)
+        head.addWidget(
+            label("SETTINGS", size=11, weight=700, name="SectionLabel", color=theme.text_3, spacing=0.6)
+        )
+        head.addStretch(1)
+        head.addWidget(IconButton(theme, "refresh", size=14, box=26, tooltip="Reset to defaults"))
+        self.column.addLayout(head)
+        self.column.addSpacing(2)
+
+        scroll.setWidget(body)
+        outer.addWidget(scroll)
+
+    def add_group(self, title: str, *, collapsed: bool = False) -> Group:
+        group = Group(self.theme, title, collapsed=collapsed)
+        self.column.addWidget(group)
+        return group
+
+    def finish(self, note_text: str) -> None:
+        self.column.addSpacing(8)
+        note = QFrame()
+        note.setObjectName("Note")
+        note_row = QHBoxLayout(note)
+        note_row.setContentsMargins(10, 8, 10, 8)
+        text = label(note_text, size=11, name="NoteText", color=self.theme.text_3, wrap=True)
+        text.setTextFormat(Qt.TextFormat.RichText)
+        note_row.addWidget(text)
+        self.column.addWidget(note)
+        self.column.addStretch(1)
+
+
+# --------------------------------------------------------------------------- run bar
+class RunBar(QFrame):
+    def __init__(
+        self,
+        theme: Theme,
+        *,
+        summary: Sequence[tuple[str, str]],
+        estimate: str,
+        primary: str,
+    ):
+        super().__init__()
+        self.theme = theme
+        self.setObjectName("RunBar")
+        self.setFixedHeight(SIZES["runbar"])
+        row = QHBoxLayout(self)
+        row.setContentsMargins(18, 0, 18, 0)
+        row.setSpacing(14)
+
+        summary_row = QHBoxLayout()
+        summary_row.setContentsMargins(0, 0, 0, 0)
+        summary_row.setSpacing(9)
+        for text, role in summary:
+            name = "RunSep" if role == "sep" else ("RunStrong" if role == "strong" else "RunSummary")
+            colour = theme.text_3 if role == "sep" else (theme.text if role == "strong" else theme.text_2)
+            summary_row.addWidget(label(text, size=12, weight=600 if role == "strong" else 400,
+                                        name=name, color=colour))
+        summary_row.addWidget(label(estimate, size=11, mono=True, name="RunEst", color=theme.text_3))
+        row.addLayout(summary_row)
+        row.addStretch(1)
+
+        actions = QHBoxLayout()
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(8)
+        actions.addWidget(Button(theme, "Save preset", variant="ghost"))
+        self.primary = PrimaryRunButton(theme, primary)
+        actions.addWidget(self.primary)
+        row.addLayout(actions)
+
+
+# --------------------------------------------------------------------------- activity
+class JobRow(QFrame):
+    def __init__(
+        self,
+        theme: Theme,
+        *,
+        icon: str,
+        title: str,
+        subtitle: str,
+        progress_text: str,
+        percent: str,
+        value: float,
+        state: str,
+        tone: str = "live",
+        running: bool = False,
+        dim_bar: bool = False,
+    ):
+        super().__init__()
+        self.theme = theme
+        self.setObjectName("JobRow")
+        self.setMinimumHeight(50)
+        grid = QGridLayout(self)
+        grid.setContentsMargins(12, 8, 12, 8)
+        grid.setSpacing(12)
+        grid.setColumnMinimumWidth(0, 26)
+        grid.setColumnMinimumWidth(2, 150)
+        grid.setColumnMinimumWidth(3, 90)
+        grid.setColumnMinimumWidth(4, 66)
+        grid.setColumnStretch(1, 1)
+
+        icon_box = QFrame()
+        icon_box.setObjectName("JobIcon")
+        icon_box.setProperty("running", running)
+        icon_box.setFixedSize(26, 26)
+        icon_layout = QVBoxLayout(icon_box)
+        icon_layout.setContentsMargins(0, 0, 0, 0)
+        icon_layout.addWidget(
+            icons_pixmap_label(theme, icon, 14, theme.accent if running else theme.text_2),
+            0,
+            Qt.AlignmentFlag.AlignCenter,
+        )
+        grid.addWidget(icon_box, 0, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        main = QVBoxLayout()
+        main.setContentsMargins(0, 0, 0, 0)
+        main.setSpacing(0)
+        main.addWidget(label(title, size=12.5, weight=600, name="JobTitle", color=theme.text))
+        main.addWidget(label(subtitle, size=11, name="JobSub", color=theme.text_3))
+        grid.addLayout(main, 0, 1)
+
+        progress = QVBoxLayout()
+        progress.setContentsMargins(0, 0, 0, 0)
+        progress.setSpacing(5)
+        line = QHBoxLayout()
+        line.setContentsMargins(0, 0, 0, 0)
+        line.addWidget(
+            label(progress_text, size=10.5, mono=True, name="JobProgressText", color=theme.text_3)
+        )
+        line.addStretch(1)
+        line.addWidget(label(percent, size=10.5, mono=True, name="JobProgressText", color=theme.text_3))
+        progress.addLayout(line)
+        bar = ProgressBar(theme)
+        bar.set_value(value, 90 if dim_bar else 255)
+        progress.addWidget(bar)
+        grid.addLayout(progress, 0, 2)
+
+        state_row = QHBoxLayout()
+        state_row.setContentsMargins(0, 0, 0, 0)
+        state_row.setSpacing(6)
+        state_row.addStretch(1)
+        tone_colour = {
+            "live": theme.accent,
+            "ok": theme.ok,
+            "warn": theme.warn,
+            "err": theme.danger,
+        }.get(tone, theme.text_3)
+        state_row.addWidget(Dot(tone_colour), 0, Qt.AlignmentFlag.AlignVCenter)
+        state_row.addWidget(
+            label(state, size=11.5, name="JobState", color=theme.ok if tone == "ok" else theme.text_2)
+        )
+        grid.addLayout(state_row, 0, 3)
+
+        actions = QHBoxLayout()
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(2)
+        actions.addStretch(1)
+        actions.addWidget(IconButton(theme, "pause" if running else "play", size=13, box=24))
+        actions.addWidget(IconButton(theme, "x", size=13, box=24))
+        grid.addLayout(actions, 0, 4)
+
+
+class ActivityBar(QFrame):
+    def __init__(self, theme: Theme):
+        super().__init__()
+        self.theme = theme
+        self._expanded = False
+        self.setObjectName("ActivityBar")
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+
+        head = QWidget()
+        head.setFixedHeight(SIZES["activity"])
+        row = QHBoxLayout(head)
+        row.setContentsMargins(14, 0, 14, 0)
+        row.setSpacing(10)
+
+        self.toggle = QPushButton()
+        self.toggle.setObjectName("ActivityToggle")
+        self.toggle.setFixedHeight(28)
+        self.toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        toggle_row = QHBoxLayout(self.toggle)
+        toggle_row.setContentsMargins(8, 0, 8, 0)
+        toggle_row.setSpacing(7)
+        self._title = label(
+            "ACTIVITY", size=11, weight=700, name="ActivityTitle", color=theme.text_2, spacing=0.6
+        )
+        self._title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        toggle_row.addWidget(self._title)
+        self._chevron = QLabel()
+        self._chevron.setFixedSize(14, 14)
+        self._chevron.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        toggle_row.addWidget(self._chevron)
+        metrics = QFontMetrics(self._title.font())
+        self.toggle.setFixedWidth(8 + metrics.horizontalAdvance("ACTIVITY") + 7 + 14 + 8)
+        self.toggle.clicked.connect(self.toggle_expanded)
+        row.addWidget(self.toggle)
+
+        self.live_row = QHBoxLayout()
+        self.live_row.setContentsMargins(0, 0, 0, 0)
+        self.live_row.setSpacing(6)
+        self.live_row.addWidget(
+            LiveChip(theme, "Images", "image", progress=0.58, percent="58%")
+        )
+        self.live_row.addWidget(LiveChip(theme, "Video", "film", state="queued"))
+        self.live_row.addWidget(LiveChip(theme, "Archive", "archive", state="live"))
+        self.live_row.addStretch(1)
+        row.addLayout(self.live_row, 1)
+
+        self.summary = QHBoxLayout()
+        self.summary.setContentsMargins(0, 0, 0, 0)
+        self.summary.setSpacing(14)
+        for colour, text in ((theme.accent, "1 running"), (theme.text_3, "2 waiting"), (theme.ok, "12 done")):
+            stat = QHBoxLayout()
+            stat.setContentsMargins(0, 0, 0, 0)
+            stat.setSpacing(6)
+            stat.addWidget(Dot(colour), 0, Qt.AlignmentFlag.AlignVCenter)
+            stat.addWidget(label(text, size=11.5, color=theme.text_3))
+            self.summary.addLayout(stat)
+        self.summary.addStretch(1)
+        row.addLayout(self.summary, 1)
+        self.summary_widgets = []
+        for index in range(self.summary.count()):
+            item = self.summary.itemAt(index)
+            if item.widget():
+                self.summary_widgets.append(item.widget())
+        # Keep the summary hidden until expanded; the live strip is the collapsed view.
+        for index in range(self.summary.count()):
+            item = self.summary.itemAt(index)
+            if item.layout():
+                for child in range(item.layout().count()):
+                    widget = item.layout().itemAt(child).widget()
+                    if widget:
+                        widget.setVisible(False)
+
+        self.right = QHBoxLayout()
+        self.right.setContentsMargins(0, 0, 0, 0)
+        self.right.setSpacing(6)
+        self.clear_button = Button(theme, "Clear finished", variant="ghost", small=True)
+        self.clear_button.setVisible(False)
+        self.history_button = Button(theme, "Open full history", variant="ghost", small=True)
+        self.history_button.clicked.connect(self.toggle_expanded)
+        self.right.addWidget(self.clear_button)
+        self.right.addWidget(self.history_button)
+        row.addLayout(self.right)
+        column.addWidget(head)
+
+        self.body = QWidget()
+        body_column = QVBoxLayout(self.body)
+        body_column.setContentsMargins(14, 0, 14, 12)
+        body_column.setSpacing(6)
+        body_column.addWidget(
+            JobRow(
+                theme,
+                icon="image",
+                title="Convert 24 images to WebP",
+                subtitle="Images tab · C:\\Out\\WebP",
+                progress_text="14 / 24 files",
+                percent="58%",
+                value=0.58,
+                state="Running",
+                tone="live",
+                running=True,
+            )
+        )
+        body_column.addWidget(
+            JobRow(
+                theme,
+                icon="film",
+                title="Encode 3 videos · H.264 CRF 23",
+                subtitle="Video tab · D:\\Export",
+                progress_text="waiting for start",
+                percent="—",
+                value=0.0,
+                state="Queued",
+                tone="warn",
+            )
+        )
+        body_column.addWidget(
+            JobRow(
+                theme,
+                icon="archive",
+                title="Live Archive · D:\\Drop",
+                subtitle="Service · 128 items archived",
+                progress_text="watching",
+                percent="idle",
+                value=1.0,
+                state="Watching",
+                tone="live",
+                dim_bar=True,
+            )
+        )
+        self.body.setVisible(False)
+        column.addWidget(self.body)
+        self._sync()
+
+    def _sync(self) -> None:
+        self._chevron.setPixmap(
+            icons.pixmap("chev", self.theme.text_2, 14)
+            if self._expanded
+            else icons.rotated("chev", self.theme.text_2, 14, 180)
+        )
+        # Hide the live chips as a group by hiding their container widgets.
+        for index in range(self.live_row.count()):
+            widget = self.live_row.itemAt(index).widget()
+            if widget:
+                widget.setVisible(not self._expanded)
+        for index in range(self.summary.count()):
+            item = self.summary.itemAt(index)
+            if item.layout():
+                for child in range(item.layout().count()):
+                    widget = item.layout().itemAt(child).widget()
+                    if widget:
+                        widget.setVisible(self._expanded)
+        self.clear_button.setVisible(self._expanded)
+
+    def toggle_expanded(self) -> None:
+        self._expanded = not self._expanded
+        self.body.setVisible(self._expanded)
+        self._sync()
+
+    def set_expanded(self, expanded: bool) -> None:
+        if expanded != self._expanded:
+            self.toggle_expanded()

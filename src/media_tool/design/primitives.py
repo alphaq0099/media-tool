@@ -1,0 +1,829 @@
+"""Small design-system widgets shared by every session.
+
+Each widget paints with the Theme object or relies on generated QSS, never on
+hard-coded colours. That is what makes a theme switch instant and consistent.
+"""
+from __future__ import annotations
+
+from typing import Callable, Sequence
+
+from PySide6.QtCore import (
+    QEasingCurve,
+    QPointF,
+    QPropertyAnimation,
+    QRectF,
+    QSize,
+    Qt,
+    Property,
+    Signal,
+)
+from PySide6.QtGui import (
+    QColor,
+    QFontMetrics,
+    QIcon,
+    QLinearGradient,
+    QPainter,
+    QPalette,
+    QPen,
+    QPixmap,
+    QRadialGradient,
+)
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QButtonGroup,
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QSizePolicy,
+    QSlider,
+    QVBoxLayout,
+    QWidget,
+)
+
+from . import icons
+from .fonts import font
+from .tokens import MOTION, Theme, qcolor
+
+
+def repolish(widget: QWidget) -> None:
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
+    widget.update()
+
+
+def tint(widget: QWidget, color: str) -> None:
+    """Set text colour through the palette, so QSS rules still win."""
+    palette = widget.palette()
+    palette.setColor(QPalette.ColorRole.WindowText, qcolor(color))
+    widget.setPalette(palette)
+
+
+def label(
+    text: str = "",
+    *,
+    size: float = 13.0,
+    weight: int = 400,
+    color: str | None = None,
+    mono: bool = False,
+    name: str | None = None,
+    spacing: float = 0.0,
+    wrap: bool = False,
+    align: Qt.AlignmentFlag | None = None,
+) -> QLabel:
+    widget = QLabel(text)
+    if name:
+        widget.setObjectName(name)
+    widget.setFont(font(size, weight, mono=mono, spacing=spacing))
+    if color:
+        tint(widget, color)
+    if wrap:
+        widget.setWordWrap(True)
+    if align is not None:
+        widget.setAlignment(align)
+    return widget
+
+
+def icon_label(theme: Theme, name: str, size: int = 16, color: str | None = None) -> QLabel:
+    widget = QLabel()
+    widget.setPixmap(icons.pixmap(name, color or theme.text_3, size))
+    widget.setFixedSize(size, size)
+    return widget
+
+
+class Mark(QWidget):
+    """The 26 px app mark: accent gradient, rounded, letter M."""
+
+    def __init__(self, theme: Theme):
+        super().__init__()
+        self.theme = theme
+        self.setFixedSize(26, 26)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        gradient = QLinearGradient(0, 0, 26, 26)
+        gradient.setColorAt(0.0, qcolor(self.theme.mark_a))
+        gradient.setColorAt(1.0, qcolor(self.theme.mark_b))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(gradient)
+        painter.drawRoundedRect(QRectF(0, 0, 26, 26), 8, 8)
+        painter.setPen(qcolor(self.theme.mark_ink))
+        painter.setFont(font(13, 800))
+        painter.drawText(QRectF(0, 0, 26, 26), Qt.AlignmentFlag.AlignCenter, "M")
+        painter.end()
+
+
+class Dot(QWidget):
+    def __init__(self, color: str, size: int = 6):
+        super().__init__()
+        self._color = color
+        self.setFixedSize(size, size)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(qcolor(self._color))
+        painter.drawEllipse(QRectF(0, 0, self.width(), self.height()))
+        painter.end()
+
+
+class MiniBar(QWidget):
+    """54 x 3 progress used inside collapsed activity chips."""
+
+    def __init__(self, theme: Theme):
+        super().__init__()
+        self.theme = theme
+        self._value = 0.0
+        self.setFixedSize(54, 3)
+
+    def set_value(self, value: float) -> None:
+        self._value = max(0.0, min(1.0, value))
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(qcolor(self.theme.surface_3))
+        painter.drawRoundedRect(QRectF(0, 0, self.width(), 3), 1.5, 1.5)
+        if self._value:
+            painter.setBrush(qcolor(self.theme.accent))
+            painter.drawRoundedRect(QRectF(0, 0, self.width() * self._value, 3), 1.5, 1.5)
+        painter.end()
+
+
+class ProgressBar(QWidget):
+    def __init__(self, theme: Theme, height: int = 4):
+        super().__init__()
+        self.theme = theme
+        self._value = 0.0
+        self._alpha = 255
+        self.setFixedHeight(height)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def set_value(self, value: float, alpha: int = 255) -> None:
+        self._value = max(0.0, min(1.0, value))
+        self._alpha = alpha
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(qcolor(self.theme.surface_3))
+        painter.drawRoundedRect(QRectF(0, 0, self.width(), self.height()), 2, 2)
+        if self._value:
+            colour = qcolor(self.theme.accent)
+            colour.setAlpha(self._alpha)
+            painter.setBrush(colour)
+            painter.drawRoundedRect(
+                QRectF(0, 0, self.width() * self._value, self.height()), 2, 2
+            )
+        painter.end()
+
+
+class ElidedLabel(QWidget):
+    """Single-line label that ellipsizes instead of clipping."""
+
+    def __init__(self, text: str, theme: Theme, *, size: float = 12.5, weight: int = 400):
+        super().__init__()
+        self._text = text
+        self._theme = theme
+        self.setFont(font(size, weight))
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        self.setMinimumWidth(0)
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        self._text = text
+        self.update()
+
+    def text(self) -> str:
+        return self._text
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        metrics = QFontMetrics(self.font())
+        return QSize(metrics.horizontalAdvance(self._text), metrics.height())
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setFont(self.font())
+        painter.setPen(qcolor(self._theme.text))
+        metrics = QFontMetrics(self.font())
+        text = metrics.elidedText(self._text, Qt.TextElideMode.ElideRight, self.width())
+        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
+        painter.end()
+
+
+class IconButton(QPushButton):
+    def __init__(
+        self,
+        theme: Theme,
+        name: str,
+        *,
+        size: int = 16,
+        box: int = 30,
+        tooltip: str = "",
+        color: str | None = None,
+        active_color: str | None = None,
+    ):
+        super().__init__()
+        self.setObjectName("IconButton")
+        self.setFixedSize(box, box)
+        self.setIconSize(QSize(size, size))
+        self.setIcon(
+            icons.icon(
+                name,
+                color or theme.text_2,
+                size,
+                active=active_color or theme.text,
+            )
+        )
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        if tooltip:
+            self.setToolTip(tooltip)
+
+
+class Button(QPushButton):
+    def __init__(
+        self,
+        theme: Theme,
+        text: str,
+        *,
+        variant: str = "secondary",
+        icon: str | None = None,
+        small: bool = False,
+    ):
+        super().__init__(text)
+        names = {"secondary": "Secondary", "ghost": "Ghost", "primary": "Secondary"}
+        self.setObjectName("GhostSmall" if small and variant == "ghost" else names[variant])
+        self.setFont(font(11.5 if small else 12.5, 600))
+        self.setFixedHeight(27 if small else 32)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        if icon:
+            colour = theme.accent_ink if variant == "primary" else (
+                theme.text_2 if variant == "ghost" else theme.text
+            )
+            self.setIcon(icons.icon(icon, colour, 14))
+            self.setIconSize(QSize(14, 14))
+
+
+class PrimaryRunButton(QAbstractButton):
+    """Primary action with an inline key hint, as drawn in the prototype."""
+
+    def __init__(self, theme: Theme, text: str, key: str = "⏎"):
+        super().__init__()
+        self.theme = theme
+        self._text = text
+        self._key = key
+        self._hover = False
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setFont(font(12.5, 650))
+        metrics = QFontMetrics(self.font())
+        key_font = font(10, 600, mono=True)
+        key_metrics = QFontMetrics(key_font)
+        self._key_width = max(18, key_metrics.horizontalAdvance(key) + 10)
+        self.setFixedSize(
+            13 + 14 + 7 + metrics.horizontalAdvance(text) + 8 + self._key_width + 12,
+            32,
+        )
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._hover = False
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        accent = qcolor(self.theme.accent)
+        if self._hover:
+            accent = accent.lighter(107)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(accent)
+        painter.drawRoundedRect(QRectF(0, 0, self.width(), self.height()), 8, 8)
+
+        painter.drawPixmap(13, 9, icons.pixmap("play", self.theme.accent_ink, 14))
+        painter.setPen(qcolor(self.theme.accent_ink))
+        painter.setFont(self.font())
+        text_x = 13 + 14 + 7
+        painter.drawText(
+            QRectF(text_x, 0, self.width() - text_x - self._key_width - 20, self.height()),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            self._text,
+        )
+
+        key_rect = QRectF(
+            self.width() - 12 - self._key_width,
+            (self.height() - 16) / 2,
+            self._key_width,
+            16,
+        )
+        ink = qcolor(self.theme.accent_ink)
+        ink.setAlpha(38)
+        painter.setBrush(ink)
+        painter.drawRoundedRect(key_rect, 4, 4)
+
+        # Return-key arrow, drawn so it never depends on an installed symbol font.
+        pen = QPen(qcolor(self.theme.accent_ink), 1.3)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        centre = key_rect.center()
+        left = centre.x() - 3.5
+        right = centre.x() + 3.5
+        top = centre.y() - 3.0
+        bottom = centre.y() + 2.5
+        painter.drawLine(QPointF(right, top), QPointF(right, bottom))
+        painter.drawLine(QPointF(right, bottom), QPointF(left + 1, bottom))
+        painter.drawLine(QPointF(left + 2.6, bottom - 2.0), QPointF(left, bottom))
+        painter.drawLine(QPointF(left + 2.6, bottom + 2.0), QPointF(left, bottom))
+        painter.end()
+
+
+class Chip(QFrame):
+    def __init__(
+        self,
+        theme: Theme,
+        text: str,
+        *,
+        num: str | None = None,
+        icon: str | None = None,
+        accent: bool = False,
+        num_first: bool = False,
+    ):
+        super().__init__()
+        self.setObjectName("Chip")
+        self.setProperty("accent", accent)
+        self.setFixedHeight(26)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(9, 0, 9, 0)
+        row.setSpacing(6)
+        if icon:
+            row.addWidget(icon_label(theme, icon, 14, theme.accent if accent else theme.text_2))
+        number = None
+        if num is not None:
+            number = label(
+                num,
+                size=11,
+                weight=600,
+                mono=True,
+                name="ChipNum",
+                color=theme.accent if accent else theme.text,
+            )
+        if num_first and number is not None:
+            row.addWidget(number)
+        row.addWidget(label(text, size=11.5, color=theme.accent if accent else theme.text_2))
+        if not num_first and number is not None:
+            row.addWidget(number)
+
+
+class Segmented(QFrame):
+    def __init__(
+        self,
+        theme: Theme,
+        items: Sequence[str],
+        *,
+        index: int = 0,
+        full: bool = False,
+        on_change: Callable[[int], None] | None = None,
+    ):
+        super().__init__()
+        self.setObjectName("Segment")
+        self.setFixedHeight(32 if full else 30)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(2, 2, 2, 2)
+        row.setSpacing(2)
+        self._group = QButtonGroup(self)
+        self._group.setExclusive(True)
+        self._buttons: list[QPushButton] = []
+        for position, text in enumerate(items):
+            button = QPushButton(text)
+            button.setObjectName("SegmentButton")
+            button.setCheckable(True)
+            button.setFixedHeight(26 if full else 24)
+            button.setFont(font(11.5, 400))
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            if full:
+                button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            button.setProperty("on", position == index)
+            self._group.addButton(button, position)
+            row.addWidget(button)
+            self._buttons.append(button)
+        self._buttons[index].setChecked(True)
+        self._on_change = on_change
+        self._group.idClicked.connect(self._clicked)
+
+    def _clicked(self, position: int) -> None:
+        for index, button in enumerate(self._buttons):
+            button.setProperty("on", index == position)
+            repolish(button)
+        if self._on_change:
+            self._on_change(position)
+
+    def set_index(self, position: int) -> None:
+        self._buttons[position].setChecked(True)
+        self._clicked(position)
+
+
+class Switch(QWidget):
+    toggled = Signal(bool)
+
+    def __init__(self, theme: Theme, checked: bool = False):
+        super().__init__()
+        self.theme = theme
+        self._checked = bool(checked)
+        self._position = 1.0 if checked else 0.0
+        self.setFixedSize(36, 20)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._animation = QPropertyAnimation(self, b"knob", self)
+        self._animation.setDuration(MOTION["expand"])
+        self._animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+    def _get_knob(self) -> float:
+        return self._position
+
+    def _set_knob(self, value: float) -> None:
+        self._position = value
+        self.update()
+
+    knob = Property(float, _get_knob, _set_knob)
+
+    def isChecked(self) -> bool:  # noqa: N802
+        return self._checked
+
+    def setChecked(self, value: bool, animate: bool = False) -> None:  # noqa: N802
+        value = bool(value)
+        if value == self._checked and not animate:
+            self._position = 1.0 if value else 0.0
+            self.update()
+            return
+        self._checked = value
+        target = 1.0 if value else 0.0
+        if animate and self.isVisible():
+            self._animation.stop()
+            self._animation.setStartValue(self._position)
+            self._animation.setEndValue(target)
+            self._animation.start()
+        else:
+            self._animation.stop()
+            self._position = target
+            self.update()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(
+            event.position().toPoint()
+        ):
+            self.setChecked(not self._checked, animate=True)
+            self.toggled.emit(self._checked)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.setChecked(not self._checked, animate=True)
+            self.toggled.emit(self._checked)
+            return
+        super().keyPressEvent(event)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        track = QRectF(0.5, 0.5, 35, 19)
+        painter.setPen(qcolor(self.theme.accent_line if self._checked else self.theme.border_2))
+        painter.setBrush(
+            qcolor(self.theme.accent_soft if self._checked else self.theme.surface_3)
+        )
+        painter.drawRoundedRect(track, 9.5, 9.5)
+        x = 2 + 16 * self._position
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(qcolor(self.theme.accent if self._checked else self.theme.text_3))
+        painter.drawEllipse(QRectF(x, 3, 14, 14))
+        painter.end()
+
+
+class SwitchRow(QWidget):
+    def __init__(
+        self,
+        theme: Theme,
+        title: str,
+        *,
+        note: str | None = None,
+        checked: bool = False,
+        on_change: Callable[[bool], None] | None = None,
+    ):
+        super().__init__()
+        self.setFixedHeight(48 if note else 34)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(10)
+        text = QVBoxLayout()
+        text.setContentsMargins(0, 0, 0, 0)
+        text.setSpacing(0)
+        text.addWidget(label(title, size=12.5, color=theme.text, name="SwitchTitle"))
+        if note:
+            text.addWidget(label(note, size=10.5, color=theme.text_3, name="SwitchNote"))
+        row.addLayout(text)
+        row.addStretch(1)
+        self.switch = Switch(theme, checked)
+        row.addWidget(self.switch)
+        if on_change:
+            self.switch.toggled.connect(on_change)
+
+
+class RangeSlider(QSlider):
+    """Slider painted like the browser control in the prototype."""
+
+    def __init__(self, theme: Theme, orientation: Qt.Orientation = Qt.Orientation.Horizontal):
+        super().__init__(orientation)
+        self.theme = theme
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedHeight(18)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        height = 8.0
+        centre = self.height() / 2
+        track = QRectF(0.5, centre - height / 2, self.width() - 1, height)
+        span = self.maximum() - self.minimum()
+        ratio = (self.value() - self.minimum()) / span if span else 0.0
+        handle_x = 8 + (self.width() - 16) * ratio
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(qcolor(self.theme.slider_track))
+        painter.drawRoundedRect(track, 4, 4)
+        if ratio > 0:
+            fill = QRectF(0.5, centre - height / 2, max(height, handle_x), height)
+            painter.setBrush(qcolor(self.theme.accent))
+            painter.drawRoundedRect(fill, 4, 4)
+
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(qcolor(self.theme.slider_edge), 1))
+        painter.drawRoundedRect(track.adjusted(0.5, 0.5, -0.5, -0.5), 3.5, 3.5)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(qcolor(self.theme.accent))
+        painter.drawEllipse(QRectF(handle_x - 8, centre - 8, 16, 16))
+        painter.end()
+
+
+class RangeField(QWidget):
+    def __init__(
+        self,
+        theme: Theme,
+        title: str,
+        *,
+        hint: str = "",
+        minimum: int = 0,
+        maximum: int = 100,
+        value: int = 50,
+        suffix: str = "",
+    ):
+        super().__init__()
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(6)
+
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.addWidget(label(title, size=11.5, color=theme.text_2, name="FieldLabel"))
+        head.addStretch(1)
+        if hint:
+            head.addWidget(label(hint, size=10.5, color=theme.text_3, name="FieldHint"))
+        column.addLayout(head)
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(10)
+        self.slider = RangeSlider(theme)
+        self.slider.setRange(minimum, maximum)
+        self.slider.setValue(value)
+        row.addWidget(self.slider, 1)
+        self.value_label = label(
+            str(value), size=11.5, weight=600, mono=True, name="RangeValue",
+            color=theme.text, align=Qt.AlignmentFlag.AlignCenter,
+        )
+        self.value_label.setFixedSize(44, 22)
+        row.addWidget(self.value_label)
+        if suffix:
+            row.addWidget(label(suffix, size=11.5, color=theme.text_3, name="FieldSuffix"))
+        column.addLayout(row)
+
+        self.slider.valueChanged.connect(self._changed)
+
+    def _changed(self, value: int) -> None:
+        self.value_label.setText(str(value))
+
+
+class TextField(QWidget):
+    def __init__(
+        self,
+        theme: Theme,
+        title: str,
+        *,
+        value: str = "",
+        mono: bool = False,
+        suffix: str = "",
+    ):
+        super().__init__()
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(6)
+        column.addWidget(label(title, size=11.5, color=theme.text_2, name="FieldLabel"))
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        self.edit = QLineEdit(value)
+        self.edit.setObjectName("Input")
+        self.edit.setFixedHeight(32)
+        self.edit.setFont(font(12 if mono else 12.5, 400, mono=mono))
+        row.addWidget(self.edit, 1)
+        if suffix:
+            row.addWidget(label(suffix, size=11.5, color=theme.text_3, name="FieldSuffix"))
+        column.addLayout(row)
+
+
+class Select(QComboBox):
+    def __init__(self, theme: Theme, items: Sequence[str], *, index: int = 0):
+        super().__init__()
+        self.theme = theme
+        self.setObjectName("Select")
+        self.addItems(list(items))
+        self.setCurrentIndex(index)
+        self.setFixedHeight(32)
+        self.setFont(font(12.5))
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.drawPixmap(
+            self.width() - 22,
+            (self.height() - 12) // 2,
+            icons.pixmap("chev", self.theme.text_3, 12),
+        )
+        painter.end()
+
+
+class SelectField(QWidget):
+    def __init__(
+        self,
+        theme: Theme,
+        title: str,
+        items: Sequence[str],
+        *,
+        hint: str = "",
+        index: int = 0,
+    ):
+        super().__init__()
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(6)
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.addWidget(label(title, size=11.5, color=theme.text_2, name="FieldLabel"))
+        head.addStretch(1)
+        if hint:
+            head.addWidget(label(hint, size=10.5, color=theme.text_3, name="FieldHint"))
+        column.addLayout(head)
+        self.select = Select(theme, items, index=index)
+        column.addWidget(self.select)
+
+
+class CheckBox(QFrame):
+    def __init__(self, theme: Theme, checked: bool = False):
+        super().__init__()
+        self.setObjectName("CheckBox")
+        self.setFixedSize(14, 14)
+        self.setProperty("checked", checked)
+        self._check = icon_label(theme, "check", 10, theme.accent_ink)
+        self._check.setParent(self)
+        self._check.move(2, 2)
+        self._check.setVisible(checked)
+
+    def setChecked(self, checked: bool) -> None:  # noqa: N802
+        self.setProperty("checked", checked)
+        self._check.setVisible(checked)
+        repolish(self)
+
+
+class LiveChip(QWidget):
+    """One active session in the collapsed activity strip."""
+
+    clicked = Signal()
+
+    def __init__(
+        self,
+        theme: Theme,
+        name: str,
+        icon: str,
+        *,
+        progress: float | None = None,
+        state: str = "running",
+        percent: str | None = None,
+    ):
+        super().__init__()
+        self.theme = theme
+        self._name = name
+        self._icon = icon
+        self._progress = progress
+        self._state = state
+        self._percent = percent
+        self._hover = False
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedHeight(26)
+        metrics = QFontMetrics(font(11.5, 600))
+        name_width = metrics.horizontalAdvance(name)
+        tail = 0
+        if progress is not None:
+            tail = 8 + 54 + 8 + 38
+        elif state in ("live", "watching"):
+            tail = 8 + 6 + 5 + 24
+        else:
+            tail = 8 + 54 + 8 + metrics.horizontalAdvance(state)
+        self.setFixedWidth(9 + 14 + 7 + name_width + tail + 9)
+        self.setToolTip(f"{name} — {state}")
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._hover = False
+        self.update()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(qcolor(self.theme.border_2 if self._hover else self.theme.border))
+        painter.setBrush(qcolor(self.theme.surface_3 if self._hover else self.theme.surface_2))
+        painter.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, 25), 7, 7)
+
+        painter.drawPixmap(9, 6, icons.pixmap(self._icon, self.theme.accent, 14))
+        painter.setFont(font(11.5, 600))
+        painter.setPen(qcolor(self.theme.text))
+        name_x = 30
+        painter.drawText(
+            QRectF(name_x, 0, self.width() - name_x, self.height()),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            self._name,
+        )
+        metrics = QFontMetrics(font(11.5, 600))
+        cursor = name_x + metrics.horizontalAdvance(self._name) + 8
+
+        if self._progress is not None:
+            track = QRectF(cursor, 11.5, 54, 3)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(qcolor(self.theme.surface_3))
+            painter.drawRoundedRect(track, 1.5, 1.5)
+            if self._progress:
+                painter.setBrush(qcolor(self.theme.accent))
+                painter.drawRoundedRect(
+                    QRectF(cursor, 11.5, 54 * self._progress, 3), 1.5, 1.5
+                )
+            painter.setFont(font(10.5, 400, mono=True))
+            painter.setPen(qcolor(self.theme.text_3))
+            painter.drawText(
+                QRectF(cursor + 62, 0, 38, self.height()),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                self._percent or f"{round((self._progress or 0) * 100)}%",
+            )
+        elif self._state in ("live", "watching"):
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(qcolor(self.theme.accent))
+            painter.drawEllipse(QRectF(cursor, 10, 6, 6))
+            painter.setFont(font(11.5))
+            painter.setPen(qcolor(self.theme.text_3))
+            painter.drawText(
+                QRectF(cursor + 11, 0, 40, self.height()),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                "live",
+            )
+        else:
+            track = QRectF(cursor, 11.5, 54, 3)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(qcolor(self.theme.surface_3))
+            painter.drawRoundedRect(track, 1.5, 1.5)
+            painter.setFont(font(11.5))
+            painter.setPen(qcolor(self.theme.text_3))
+            painter.drawText(
+                QRectF(cursor + 62, 0, self.width() - cursor - 62 - 9, self.height()),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                self._state,
+            )
+        painter.end()
