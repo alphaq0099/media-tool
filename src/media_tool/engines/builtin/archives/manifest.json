@@ -1,0 +1,26 @@
+{
+  "api": 1,
+  "id": "archives",
+  "name": "Archives",
+  "version": "1.0.0",
+  "kind": "batch",
+  "runtime": "native",
+  "entry": "media_tool.engines.builtin.archives",
+  "accepts": ["file", "folder"],
+  "produces": ["archive"],
+  "permissions": ["fs.read", "fs.write", "process.spawn:7z"],
+  "settings": {
+    "destination": {"type": "folder", "help": "Leave empty to write beside the first input."},
+    "archive_mode": {"type": "choice", "options": ["combined", "separate"], "default": "combined"},
+    "archive_name": {"type": "text", "default": "Archive"},
+    "archive_level": {"type": "number", "default": 6, "min": 0, "max": 9},
+    "archive_exclusions": {"type": "text", "default": ""},
+    "archive_hidden": {"type": "boolean", "default": true},
+    "archive_empty_dirs": {"type": "boolean", "default": true},
+    "archive_format": {"type": "choice", "options": ["zip", "cbz", "7z"], "default": "zip"},
+    "archive_number_pages": {"type": "boolean", "default": true},
+    "archive_encrypt": {"type": "boolean", "default": false},
+    "archive_encrypt_names": {"type": "boolean", "default": true},
+    "collision": {"type": "choice", "options": ["unique", "skip"], "default": "unique"}
+  }
+}

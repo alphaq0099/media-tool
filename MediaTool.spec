@@ -15,6 +15,14 @@ for package in ("PySide6-Essentials", "shiboken6", "Pillow", "mutagen", "pypdf",
 python_notice = Path(sys.base_prefix) / "LICENSE.txt"
 if python_notice.is_file():
     notices.append((str(python_notice), "licenses/Python"))
+# Engine discovery reads JSON manifests at runtime; PyInstaller would otherwise
+# ship the builtin packages without them. References keep the sources unmodified.
+engine_manifests = [(str(path), f"media_tool/engines/builtin/{path.parent.name}")
+                    for path in sorted((project / "src" / "media_tool" / "engines"
+                                        / "builtin").glob("*/manifest.json"))]
+engine_modules = [f"media_tool.engines.builtin.{path.parent.name}"
+                  for path in sorted((project / "src" / "media_tool" / "engines"
+                                      / "builtin").glob("*/manifest.json"))]
 a = Analysis(
     [str(project / "run.py")],
     pathex=[str(project / "src")],
@@ -30,8 +38,9 @@ a = Analysis(
                                  (str(project / "docs" / "portable-readme.txt"), "."),
                                  (str(project / "docs" / "user-guide.md"), "docs"),
                                  (str(project / "docs" / "screenshots" / "workspace-dark.png"), "docs/screenshots"),
-                                 (str(project / "src" / "media_tool" / "icons"), "media_tool/icons")],
-    hiddenimports=["PIL.Image"],
+                                 (str(project / "src" / "media_tool" / "icons"), "media_tool/icons")]
+                                + engine_manifests,
+    hiddenimports=["PIL.Image"] + engine_modules,
     hookspath=[str(project / "packaging" / "hooks")] if sys.platform == "linux" else [], hooksconfig={},
     excludes=["PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtWebEngineCore",
               "PySide6.QtWebEngineWidgets", "PySide6.QtMultimedia", "tkinter",

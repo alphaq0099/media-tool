@@ -1,0 +1,18 @@
+{
+  "api": 1,
+  "id": "folders",
+  "name": "Folders",
+  "version": "1.0.0",
+  "kind": "batch",
+  "runtime": "native",
+  "entry": "media_tool.engines.builtin.folders",
+  "accepts": ["folder"],
+  "produces": ["folder"],
+  "permissions": ["fs.read", "fs.write"],
+  "settings": {
+    "root": {"type": "folder", "help": "The scanned folder; an added folder input is used when empty."},
+    "include_files": {"type": "boolean", "default": false},
+    "collision": {"type": "choice", "options": ["skip", "unique"], "default": "skip"},
+    "remove_empty": {"type": "boolean", "default": true}
+  }
+}

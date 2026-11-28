@@ -115,6 +115,18 @@ class RunContext(Protocol):
     def emit(self, event: str, data: Mapping[str, Any]) -> None: ...
 
 
+class JobContext(RunContext, Protocol):
+    """RunContext plus the shared job store, for job-level engines.
+
+    Rename and folder flattening freeze a whole batch before they move anything.
+    When the host provides a store the engine's history and undo journal survive
+    the session; otherwise the adapter uses a disposable store.
+    """
+
+    @property
+    def store(self) -> Any: ...
+
+
 class ServiceContext(RunContext, Protocol):
     """RunContext plus watcher state, used by long-running services."""
 

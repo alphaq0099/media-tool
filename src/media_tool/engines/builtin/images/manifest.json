@@ -1,0 +1,27 @@
+{
+  "api": 1,
+  "id": "images",
+  "name": "Images",
+  "version": "1.0.0",
+  "kind": "batch",
+  "runtime": "native",
+  "entry": "media_tool.engines.builtin.images",
+  "accepts": ["image"],
+  "produces": ["image"],
+  "permissions": ["fs.read", "fs.write"],
+  "settings": {
+    "destination": {"type": "folder", "help": "Leave empty to write beside each source."},
+    "extension": {"type": "choice", "options": ["jpg", "png", "webp"], "default": "webp"},
+    "image_quality": {"type": "number", "default": 85, "min": 1, "max": 100},
+    "metadata": {"type": "choice", "options": ["remove", "preserve"], "default": "remove"},
+    "alpha_background": {"type": "text", "default": "#ffffff"},
+    "resize_mode": {"type": "choice", "options": ["none", "dimensions", "percent"], "default": "none"},
+    "resize_width": {"type": "number", "default": 1920, "min": 1, "max": 20000},
+    "resize_height": {"type": "number", "default": 1080, "min": 1, "max": 20000},
+    "resize_percent": {"type": "number", "default": 50, "min": 1, "max": 400},
+    "resize_aspect": {"type": "boolean", "default": true},
+    "resize_no_upscale": {"type": "boolean", "default": true},
+    "keep_originals": {"type": "boolean", "default": true},
+    "collision": {"type": "choice", "options": ["unique", "skip"], "default": "unique"}
+  }
+}
