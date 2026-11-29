@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QSizePolicy,
     QSlider,
@@ -684,6 +685,33 @@ class TextField(QWidget):
         column.addLayout(row)
 
 
+class TextAreaField(QWidget):
+    """A small multiline input for ranges, lists and other line-oriented drafts."""
+
+    def __init__(
+        self,
+        theme: Theme,
+        title: str,
+        *,
+        value: str = "",
+        placeholder: str = "",
+        height: int = 96,
+        mono: bool = True,
+    ):
+        super().__init__()
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(6)
+        column.addWidget(label(title, size=11.5, color=theme.text_2, name="FieldLabel"))
+        self.edit = QPlainTextEdit(value)
+        self.edit.setObjectName("Input")
+        self.edit.setFixedHeight(height)
+        self.edit.setPlaceholderText(placeholder)
+        self.edit.setFont(font(12 if mono else 12.5, 400, mono=mono))
+        self.edit.setTabChangesFocus(True)
+        column.addWidget(self.edit)
+
+
 class Select(QComboBox):
     def __init__(self, theme: Theme, items: Sequence[str], *, index: int = 0):
         super().__init__()
@@ -705,6 +733,18 @@ class Select(QComboBox):
             icons.pixmap("chev", self.theme.text_3, 12),
         )
         painter.end()
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        """Scrolling a form must never change a choice by accident.
+
+        A closed select ignores the wheel whether or not it happens to hold
+        focus; the page keeps scrolling instead. Opening the list and scrolling
+        it still works, because those events go to the popup's own view.
+        """
+        if self.view().isVisible():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
 
 
 class SelectField(QWidget):

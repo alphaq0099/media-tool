@@ -18,6 +18,10 @@ def make_screen(view: Any):
         from .video import VideoScreen
 
         return VideoScreen(view)
+    if view.state.engine_id == "audio":
+        from .audio import AudioScreen
+
+        return AudioScreen(view)
     from .placeholder import PlaceholderScreen
 
     return PlaceholderScreen(view)

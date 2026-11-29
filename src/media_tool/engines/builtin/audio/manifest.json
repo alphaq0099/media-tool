@@ -23,6 +23,7 @@
     "audio_channels": {"type": "choice", "options": ["preserve", "mono", "stereo"], "default": "preserve"},
     "audio_start": {"type": "text", "default": "0"},
     "audio_end": {"type": "text", "default": ""},
+    "audio_ranges": {"type": "text", "default": ""},
     "audio_gain": {"type": "number", "default": 0, "min": -60, "max": 24},
     "audio_lufs": {"type": "number", "default": -16, "min": -70, "max": -5},
     "audio_true_peak": {"type": "number", "default": -1.5, "min": -9, "max": 0},
@@ -35,6 +36,8 @@
     "audio_tag_track": {"type": "text", "default": ""},
     "audio_tag_date": {"type": "text", "default": ""},
     "audio_tag_genre": {"type": "text", "default": ""},
+    "audio_cover_mode": {"type": "choice", "options": ["keep", "replace", "remove"], "default": "keep"},
+    "audio_cover_path": {"type": "file", "default": ""},
     "keep_originals": {"type": "boolean", "default": true},
     "collision": {"type": "choice", "options": ["unique", "skip"], "default": "unique"}
   }

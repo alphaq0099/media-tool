@@ -40,6 +40,7 @@ from .base import (
     VIDEO_SUFFIXES,
     PlanTask,
     format_duration,
+    ordered_selection,
     readable_size,
     without_ui_keys,
 )
@@ -529,10 +530,13 @@ class VideoScreen(QWidget):
         self.view.remember(**changes)
         self.session = self.view.state
 
+    def _selection(self) -> tuple[str, ...]:
+        return ordered_selection(self._selected, self.view.state.inputs)
+
     def _sync_settings(self) -> None:
         self.settings.update(self._ui_settings())
         self.settings["_selection_known"] = True
-        self._remember(settings=dict(self.settings), selected=tuple(self._selected))
+        self._remember(settings=dict(self.settings), selected=self._selection())
 
     def _changed(self, *_args) -> None:
         if self._updating or not hasattr(self, "destination"):
@@ -771,13 +775,13 @@ class VideoScreen(QWidget):
         else:
             self._selected.discard(path)
         self.settings["_selection_known"] = True
-        self._remember(selected=tuple(self._selected), settings=dict(self.settings))
+        self._remember(selected=self._selection(), settings=dict(self.settings))
         self._refresh()
 
     def remove(self, path: str) -> None:
         self._selected.discard(path)
         self.settings["_selection_known"] = True
-        self.view.remove_inputs((path,), selected=tuple(self._selected),
+        self.view.remove_inputs((path,), selected=self._selection(),
                                 settings=dict(self.settings))
         self.session = self.view.state
         self._refresh()
@@ -800,7 +804,7 @@ class VideoScreen(QWidget):
             if Path(path).is_file():
                 self._selected.add(path)
         self.settings["_selection_known"] = True
-        self._remember(selected=tuple(self._selected), settings=dict(self.settings))
+        self._remember(selected=self._selection(), settings=dict(self.settings))
         self._refresh()
 
     def dragEnterEvent(self, event) -> None:  # noqa: N802
@@ -1066,7 +1070,7 @@ class VideoScreen(QWidget):
     def reset(self) -> None:
         self.settings = dict(DEFAULTS)
         self.settings["_selection_known"] = True
-        self.view.remember(settings=dict(DEFAULTS), selected=tuple(self._selected))
+        self.view.remember(settings=dict(DEFAULTS), selected=self._selection())
         self.view.rebuild_pane()
 
     def set_compact(self, compact: bool) -> None:

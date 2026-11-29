@@ -120,8 +120,16 @@ QPushButton#SegmentButton:hover {
     color: %(text_2)s;
 }
 QPushButton#SegmentButton[on="true"] {
+    background: %(accent)s;
+    color: %(accent_ink)s;
+}
+QPushButton#SegmentButton[on="true"]:hover {
+    background: %(accent_hover)s;
+    color: %(accent_ink)s;
+}
+QPushButton#SegmentButton[on="true"]:disabled {
     background: %(surface)s;
-    color: %(text)s;
+    color: %(text_3)s;
 }
 
 /* ---------- buttons ---------- */
@@ -296,7 +304,7 @@ QLabel#FieldHint {
 QLabel#FieldSuffix {
     color: %(text_3)s;
 }
-QLineEdit#Input {
+QLineEdit#Input, QPlainTextEdit#Input {
     background: %(surface_2)s;
     border: 1px solid %(border)s;
     border-radius: 8px;
@@ -304,7 +312,10 @@ QLineEdit#Input {
     padding: 0 10px;
     selection-background-color: %(accent_soft)s;
 }
-QLineEdit#Input:focus {
+QPlainTextEdit#Input {
+    padding: 7px 10px;
+}
+QLineEdit#Input:focus, QPlainTextEdit#Input:focus {
     border: 1px solid %(accent)s;
 }
 QComboBox#Select {

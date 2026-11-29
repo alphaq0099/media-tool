@@ -504,10 +504,10 @@ Any timer that fires while idle is a defect.
 | M0.5 | Style lab: tokens + Images session in Qt + screenshot diff harness — **done**, see 7.5 |
 | M1 | `core/` contracts, `engines/registry.py`, wrap the seven built-in engines, contract tests — **done**, see 5.6 and `tests/test_builtin_adapters.py` |
 | M2 | AppContext, Session, JobLane, TabHost, detach, Activity, single-instance IPC, schema 23 — **done** (Python lane layer), see 9.1 |
-| M3 | New shell: titlebar, rail, Home, run bar, inspector, sheet, palette; Images and Video screens — **in progress**, see 9.2 |
+| M3 | New shell: titlebar, rail, Home, run bar, inspector, sheet, palette; Images, Video and Audio screens — **in progress**, see 9.2 |
 | M4 | Engine manager, schema forms, script bridge, sample engines |
 | M5 | Live Archive watcher: safety, UI, journal, tray option |
-| M6 | Audio, Documents, Archives, Rename, Folders; accessibility; performance |
+| M6 | Documents, Archives, Rename, Folders; accessibility; performance |
 | M7 | Full test pass, packaged smoke, measurements, release |
 
 M2 delivers the multi-use feeling before the repaint. The existing `Workspace` stays as a
@@ -556,7 +556,7 @@ until M3 replaces its screens. `--v2` also honours `--theme light`, `--screensho
 ### 9.2 M3 engine screens (as built)
 
 M3 replaces the placeholder pane with real screens, engine by engine. This increment covers
-Images and Video plus the chrome every screen shares; the other engines keep
+Images, Video and Audio plus the chrome every screen shares; the other engines keep
 `PlaceholderScreen` until their layout lands, so the shell, lanes and persistence stay exercised
 by every tab.
 
@@ -566,6 +566,7 @@ by every tab.
 | `screens/base.py` | `PlanTask` (one short-lived `QThread` per plan), core-input translation, header-only dimensions, decimal sizes |
 | `screens/images.py` | Head, drop zone, input table, inspector groups, run bar, plan sheet |
 | `screens/video.py` | Same shell for Video: container/codec/action, quality or size target, resize, tracks, FFmpeg plan sheet |
+| `screens/audio.py` | Same shell for Audio: task/format/processing, tracks, VBR or bitrate, trim/split/join, fades, levels, tags and cover |
 | `screens/home.py` | A tab's start page: this tab's engines, live lane counts, engine cards, drop target |
 | `screens/placeholder.py` | Interim screen for engines that have no layout yet |
 | `screens/sheet.py` | In-window sheet (plan preview, engine list, messages) with a theme-aware scrim |
@@ -594,6 +595,26 @@ Rules the screens follow:
   is now declared in the manifest, so a user who accepts an explicit Review can actually start
   those plans instead of being stuck on the sheet. Target units are MB/MiB (decimal/binary),
   matching the compression engine rather than the older manifest's unused MB/GB.
+- Audio maps one-to-one onto its manifest and accepts video sources too, because extracting a
+  track is the same operation as converting one: Convert / extract, Trim, Split, Join,
+  Tags & cover, Volume and Normalize; MP3/M4A/FLAC/WAV/Opus; encode or stream copy; VBR quality
+  or bitrate; sample rate, channels and audio tracks; fade in/out; gain, LUFS target and true
+  peak; tag fields and artwork. The task, not the user, decides copy versus encode where the
+  engine requires it (Tags copies, Volume/Normalize encode), and the Processing select is
+  disabled with a short note while that holds. Copy hides the encoding group and the fades but
+  keeps their draft; switching back to Convert restores it exactly. Copy editing is offered
+  only for MP3/M4A, because the planner supports packet-accurate trim/split/join for those two
+  containers. Task-specific groups hide instead of leaving empty headers, so Tags and Volume do
+  not show an inert Edit form. Durations fill in from whole-track plans (Convert, Volume,
+  Normalize, Tags) and are deliberately left as — for Trim/Split/Join, where a spec's duration
+  describes one output rather than the source.
+- `ordered_selection` keeps the stored selection in input order on all three screens. A Python
+  set has no stable order, so the earlier tuple-of-set writes could reopen a tab with the same
+  files ticked in a different order; the selection is now deterministic across restarts.
+- Segmented controls paint the chosen option in the accent with accent ink, exactly like the
+  primary button, and fall back to a muted surface when disabled. Selects ignore the wheel while
+  their list is closed, so scrolling the inspector can no longer rewrite a setting by accident;
+  an open list still scrolls normally.
 - The inspector narrows 312→278 px below 940 px window width; the head goes 59→53 and the drop
   zone 74→62 in the same step, matching the prototype's compact metric. It scrolls when a form
   is taller than the window (the prototype's `overflow:auto`), so Output is always reachable.
@@ -605,11 +626,15 @@ WebP through the shared store, writes both targets and clears the tab badge; the
 in light and dark, wide and narrow, and survives a theme switch with the draft intact. A real
 small clip previews through the Video planner, fills its duration, starts through the same lane,
 and lands as a verified MP4; container/codec coupling, remux, target size and track/resize drafts
-are covered separately.
+are covered separately. A real sine track previews through the Audio planner, fills its duration,
+starts through the lane and lands as an MP3 with a job row for the tab; Audio task coupling,
+copy-draft preservation, tag/cover drafts across a rebuild, selection/removal and the
+MP3/M4A-only copy rule are covered separately.
 
 Probe shots in `artifacts/m3/`: `video-screen.png` (wide, dark), `video-screen-light.png`,
 `video-screen-narrow.png`, `video-plan.png` (frozen plan sheet), `video-remux.png` and
-`video-target.png`.
+`video-target.png`; `audio-screen.png`, `audio-screen-light.png`, `audio-screen-narrow.png`,
+`audio-plan.png`, `audio-split.png`, `audio-tags.png` and `audio-normalize.png`.
 
 ### 9.3 Tabs as workspaces (as built)
 
@@ -641,8 +666,8 @@ light/narrow Home.
 
 ## 10. Testing
 
-- Existing pytest suite must stay green at every milestone. Last M3 run: 1158 passed,
-  7 skipped (32:42 on Windows). M2 was 1128 passed.
+- Existing pytest suite must stay green at every milestone. Last M3 run: 1169 passed,
+  7 skipped (34:45 on Windows). M2 was 1128 passed.
 - New: registry contract tests (manifest, discovery, duplicates, broken entries, hash pin) —
   `tests/test_engine_registry.py`.
 - New: style-lab tests — shell geometry at 1440/1024, compact mode, non-blank render, theme
@@ -653,11 +678,14 @@ light/narrow Home.
   grouping, multi-engine tabs, duplicate engines in separate tabs, lanes running side by side,
   cancellation, real job through the shared store, activity counts, tab badge/dot,
   detach/close policy, single-instance forwarding).
-- New: screen tests — `tests/test_screens.py` (21: Images composition, draft persistence across
+- New: screen tests — `tests/test_screens.py` (32: Images composition, draft persistence across
   a pane rebuild, selection/removal, filters, preview→start→outputs end to end, reset defaults,
   Home engine chooser, drop-on-Home routing, per-tab session list; Video composition, codec/
   container coupling, remux, resize/track drafts, target-size units, the Review box, and a real
-  clip preview→start through the lane).
+  clip preview→start through the lane; Audio composition, task coupling (including the
+  MP3/M4A-only copy rule), format/rate coupling, copy drafts, tag/cover drafts,
+  selection/removal, a real track preview→start, and split durations staying unknown;
+  the selected segment painting the accent, and selects ignoring a closed-list wheel).
 - New: screenshot diff harness (`scripts/capture_design_lab.py`), run manually; the gate test
   runs automatically when the local prototype shots exist.
 - Manual: keyboard-only pass, 125/150/200 % DPI, light/dark, reduce motion.

@@ -20,6 +20,17 @@ import test_foundation  # noqa: F401 - shared session-scoped QApplication
 
 from media_tool.engines import default_registry
 from media_tool.jobs import Store
+from media_tool.screens.audio import (
+    ACTIONS,
+    CHANNELS,
+    COVER_MODES,
+    DEFAULTS as AUDIO_DEFAULTS,
+    FORMATS,
+    MODES,
+    SAMPLE_RATES,
+    TAG_MODES,
+    AudioScreen,
+)
 from media_tool.screens.images import ImagesScreen
 from media_tool.screens.placeholder import PlaceholderScreen
 from media_tool.screens.video import VideoScreen
@@ -88,6 +99,41 @@ def videos(tmp_path):
     return paths
 
 
+@pytest.fixture()
+def audio_inputs(tmp_path):
+    root = tmp_path / "audio"
+    root.mkdir()
+    paths = []
+    for name, size in (("voice.mp3", 1_200_000), ("theme.flac", 3_400_000),
+                       ("interview.m4a", 900_000), ("lecture.mp4", 2_000_000)):
+        path = root / name
+        path.write_bytes(b"\0" * min(size, 4096))
+        paths.append(str(path))
+    return paths
+
+
+@pytest.fixture(scope="module")
+def real_audio(tmp_path_factory):
+    """One short real track for the preview → encode hand-off."""
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg is not installed")
+    target = tmp_path_factory.mktemp("audio") / "tone.wav"
+    result = subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-v", "error",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=0.6",
+            "-c:a", "pcm_s16le",
+            str(target),
+        ],
+        capture_output=True,
+        timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if result.returncode != 0:
+        pytest.skip("ffmpeg cannot create the fixture track")
+    return str(target)
+
+
 @pytest.fixture(scope="module")
 def real_clip(tmp_path_factory):
     """One tiny real clip for the preview → encode hand-off."""
@@ -122,6 +168,12 @@ def opened_video(shell, videos):
     return shell, view, view.pane.screen
 
 
+@pytest.fixture()
+def opened_audio(shell, audio_inputs):
+    view = shell.open("audio", inputs=audio_inputs)
+    return shell, view, view.pane.screen
+
+
 def test_images_screen_matches_the_session(opened):
     from media_tool.screens.base import readable_size
 
@@ -138,9 +190,9 @@ def test_images_screen_matches_the_session(opened):
 
 
 def test_other_engines_keep_the_interim_screen(shell):
-    view = shell.open("audio")
+    view = shell.open("documents")
     assert isinstance(view.pane.screen, PlaceholderScreen)
-    assert "Audio" in view.pane.screen.engine_name
+    assert "Documents" in view.pane.screen.engine_name
 
 
 def test_video_screen_matches_the_session(opened_video):
@@ -412,6 +464,257 @@ def test_video_review_items_are_listed_and_do_not_hide_the_rest(opened_video):
     view.close_sheet()
 
 
+def test_audio_screen_matches_the_session(opened_audio):
+    from media_tool.screens.base import readable_size
+
+    _shell, view, screen = opened_audio
+    total = sum(Path(path).stat().st_size for path in view.state.inputs)
+    assert isinstance(screen, AudioScreen)
+    assert view.pane.screen is screen
+    assert len(screen.table._rows) == 4
+    assert screen.files_chip._num_label.text() == readable_size(total)
+    assert screen.selected_chip._num_label.text() == "4"
+    assert screen.ready_label.text() == "4"  # a video is a valid audio source
+    assert "MP3 · VBR q2" in screen.runbar._summary_labels[2][0].text()
+    assert screen.mode_chip._text_label.text() == "MP3 · Convert"
+    assert screen.runbar.primary.text() == "Start audio"
+    assert screen.runbar.primary.isEnabled()
+
+
+def test_audio_task_reveals_only_the_fields_it_uses(opened_audio):
+    _shell, view, screen = opened_audio
+
+    screen.action_select.select.setCurrentIndex(ACTIONS.index("trim"))
+    assert view.state.settings["audio_action"] == "trim"
+    assert screen.edit_group.isVisibleTo(screen)
+    assert screen.trim_start.isVisibleTo(screen)
+    assert not screen.split_ranges.isVisibleTo(screen)
+    assert screen.fade_in.isVisibleTo(screen)
+    assert not screen.levels_group.isVisibleTo(screen)
+    assert screen.runbar.primary.text() == "Start trim"
+
+    screen.action_select.select.setCurrentIndex(ACTIONS.index("split"))
+    assert screen.split_ranges.isVisibleTo(screen)
+    assert not screen.trim_start.isVisibleTo(screen)
+    assert screen.runbar.primary.text() == "Start split"
+
+    screen.action_select.select.setCurrentIndex(ACTIONS.index("join"))
+    assert view.state.settings["audio_tracks_mode"] == "single"
+    assert screen.join_note.isVisibleTo(screen)
+    assert not screen.track_list.isVisibleTo(screen)
+
+    screen.action_select.select.setCurrentIndex(ACTIONS.index("tags"))
+    assert view.state.settings["audio_mode"] == "copy"
+    assert screen.mode_select.isEnabled() is False
+    assert screen.tags_group.isVisibleTo(screen)
+    assert not screen.edit_group.isVisibleTo(screen)
+    assert not screen.fade_in.isVisibleTo(screen)
+    assert screen.runbar.primary.text() == "Start tagging"
+
+    screen.action_select.select.setCurrentIndex(ACTIONS.index("volume"))
+    assert view.state.settings["audio_mode"] == "encode"
+    assert screen.gain.isVisibleTo(screen)
+    assert not screen.lufs.isVisibleTo(screen)
+    assert not screen.edit_group.isVisibleTo(screen)
+    assert not screen.tags_group.isVisibleTo(screen)
+
+    screen.action_select.select.setCurrentIndex(ACTIONS.index("normalize"))
+    assert screen.lufs.isVisibleTo(screen)
+    assert screen.true_peak.isVisibleTo(screen)
+    assert not screen.gain.isVisibleTo(screen)
+    assert screen.runbar.primary.text() == "Start normalize"
+
+
+def test_audio_format_drives_the_rate_controls(opened_audio):
+    _shell, view, screen = opened_audio
+    assert screen.rate_mode.isVisibleTo(screen)
+    assert screen.quality.isVisibleTo(screen)
+    assert not screen.bitrate.isVisibleTo(screen)
+
+    screen.rate_mode.set_index(1)  # Bitrate
+    assert view.state.settings["audio_rate_mode"] == "bitrate"
+    assert screen.bitrate.isVisibleTo(screen)
+    assert not screen.quality.isVisibleTo(screen)
+
+    screen.format_select.select.setCurrentIndex(FORMATS.index("flac"))
+    assert view.state.settings["extension"] == "flac"
+    assert not screen.rate_mode.isVisibleTo(screen)
+    assert not screen.quality.isVisibleTo(screen)
+    assert not screen.bitrate.isVisibleTo(screen)
+
+    screen.format_select.select.setCurrentIndex(FORMATS.index("m4a"))
+    assert screen.bitrate.isVisibleTo(screen)
+    screen.sample_rate.select.setCurrentIndex(SAMPLE_RATES.index(48000))
+    assert view.state.settings["audio_sample_rate"] == 48000
+    assert "48 kHz" in screen.runbar._summary_labels[2][0].text()
+
+
+def test_audio_copy_keeps_the_encode_draft_but_plans_a_copy(opened_audio):
+    _shell, view, screen = opened_audio
+    screen.sample_rate.select.setCurrentIndex(SAMPLE_RATES.index(44100))
+    screen.channels.select.setCurrentIndex(CHANNELS.index("stereo"))
+    screen.fade_in.edit.setText("1.5")
+    screen.mode_select.select.setCurrentIndex(MODES.index("copy"))
+
+    assert view.state.settings["audio_sample_rate"] == 44100
+    assert view.state.settings["audio_channels"] == "stereo"
+    assert view.state.settings["audio_fade_in"] == 1.5
+    engine = screen._engine_settings()
+    assert engine["audio_sample_rate"] == 0
+    assert engine["audio_channels"] == "preserve"
+    assert engine["audio_fade_in"] == 0
+    assert screen.sample_rate.isEnabled() is False
+    assert screen.channels.isEnabled() is False
+    assert not screen.encoding_group.isVisibleTo(screen)
+    assert screen.copy_note.isVisibleTo(screen)
+    assert not screen.fade_in.isVisibleTo(screen)
+    assert "stream copy" in screen.runbar._summary_labels[2][0].text()
+
+    screen.mode_select.select.setCurrentIndex(MODES.index("encode"))
+    engine = screen._engine_settings()
+    assert engine["audio_sample_rate"] == 44100
+    assert engine["audio_channels"] == "stereo"
+    assert engine["audio_fade_in"] == 1.5
+    assert screen.sample_rate.isEnabled() is True
+    assert screen.encoding_group.isVisibleTo(screen)
+    assert not screen.copy_note.isVisibleTo(screen)
+    assert screen.fade_in.isVisibleTo(screen)
+
+
+def test_audio_edit_copy_is_limited_to_mp3_and_m4a(opened_audio):
+    _shell, view, screen = opened_audio
+    screen.action_select.select.setCurrentIndex(ACTIONS.index("trim"))
+    copy_item = screen.mode_select.select.model().item(MODES.index("copy"))
+    assert copy_item.isEnabled() is True
+
+    screen.mode_select.select.setCurrentIndex(MODES.index("copy"))
+    assert view.state.settings["audio_mode"] == "copy"
+    screen.format_select.select.setCurrentIndex(FORMATS.index("wav"))
+    assert view.state.settings["audio_mode"] == "encode"
+    assert copy_item.isEnabled() is False
+
+    screen.format_select.select.setCurrentIndex(FORMATS.index("m4a"))
+    assert copy_item.isEnabled() is True
+
+
+def test_audio_task_and_tag_drafts_survive_a_theme_switch(opened_audio):
+    _shell, view, screen = opened_audio
+    screen.action_select.select.setCurrentIndex(ACTIONS.index("tags"))
+    screen.tag_mode.select.setCurrentIndex(TAG_MODES.index("edit"))
+    screen.tag_fields["artist"].edit.setText("Ada")
+    screen.cover_mode.select.setCurrentIndex(COVER_MODES.index("remove"))
+
+    view.retheme(view.shell.theme)
+    rebuilt = view.pane.screen
+    assert rebuilt is not screen
+    assert rebuilt.action_select.select.currentIndex() == ACTIONS.index("tags")
+    assert rebuilt.mode_select.select.currentIndex() == MODES.index("copy")
+    assert rebuilt.mode_select.isEnabled() is False
+    assert rebuilt.tag_mode.select.currentIndex() == TAG_MODES.index("edit")
+    assert rebuilt.tag_fields["artist"].edit.text() == "Ada"
+    assert rebuilt.cover_mode.select.currentIndex() == COVER_MODES.index("remove")
+    assert not rebuilt.fade_in.isVisibleTo(rebuilt)
+    assert not rebuilt.edit_group.isVisibleTo(rebuilt)
+
+
+def test_audio_selection_and_removal_are_view_state_only(opened_audio):
+    _shell, view, screen = opened_audio
+    first, second, third, fourth = view.state.inputs
+    screen.toggle(first, False)
+    screen.toggle(second, False)
+    assert view.state.selected == (third, fourth)
+    assert screen.selected_chip._num_label.text() == "2"
+    screen.remove(second)
+    assert second not in view.state.inputs
+    assert len(screen.table._rows) == 3
+    assert view.state.selected == (third, fourth)
+    assert view.state.plan_summary == ""
+
+
+def test_audio_preview_fills_duration_and_start_queues_the_frozen_plan(
+        shell, real_audio):
+    view = shell.open("audio", inputs=[real_audio])
+    screen = view.pane.screen
+    window = shell.window_with_session(view.state.id)
+    assert isinstance(screen, AudioScreen)
+    assert window is not None
+    window.show()
+
+    screen.preview()
+    assert pump(lambda: window.sheet.isVisible() and screen._plan is not None, timeout=60)
+    plan = screen._plan
+    assert len(plan.items) == 1
+    spec = plan.items[0].data["spec"]
+    assert spec["extension"] == "mp3"
+    assert spec["duration"] > 0
+    assert screen._durations[str(Path(real_audio))] != "—"
+    assert len(screen.table._rows) == 1
+
+    screen.start()
+    assert pump(lambda: view.lane.status().done == 1, timeout=120)
+    jobs = shell.store.session_jobs(view.state.id)
+    assert jobs and jobs[0]["adapter"] == "audio"
+    assert Path(plan.items[0].target).exists()
+    assert not window.sheet.isVisible()
+
+
+def test_audio_split_keeps_the_source_duration_unknown(shell, real_audio):
+    view = shell.open("audio", inputs=[real_audio])
+    screen = view.pane.screen
+    window = shell.window_with_session(view.state.id)
+    assert window is not None
+    window.show()
+    screen.action_select.select.setCurrentIndex(ACTIONS.index("split"))
+    screen.split_ranges.edit.setPlainText("0 - 0.3\n0.3 - end")
+
+    screen.preview()
+    assert pump(lambda: screen._plan is not None and window.sheet.isVisible(), timeout=60)
+    assert len(screen._plan.items) == 2
+    # A split spec's duration describes one segment, not the file, so the table
+    # must not claim the source is 0.3 s long.
+    assert screen._durations == {}
+
+
+def test_segmented_selection_paints_the_accent(opened):
+    _shell, _view, screen = opened
+    segmented = screen.format_seg
+    image = segmented.grab().toImage()
+    selected = segmented.current()
+    chosen = segmented._buttons[selected]
+    middle = chosen.geometry().center().y()
+    color = image.pixelColor(chosen.x() + 6, middle)
+    assert color.name() == screen.theme.accent
+
+    other = segmented._buttons[(selected + 1) % len(segmented._buttons)]
+    rest = image.pixelColor(other.x() + 6, other.geometry().center().y())
+    assert rest.name() != screen.theme.accent
+
+
+def test_select_ignores_the_wheel_until_its_list_is_open(opened_audio):
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QApplication
+
+    _shell, view, screen = opened_audio
+    combo = screen.action_select.select
+    combo.setCurrentIndex(ACTIONS.index("trim"))
+    before = combo.currentIndex()
+    combo.setFocus()
+    QApplication.processEvents()
+
+    def wheel(delta: int) -> None:
+        event = QWheelEvent(
+            QPointF(4, 4), QPointF(4, 4), QPoint(0, 0), QPoint(0, delta),
+            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.NoScrollPhase, False)
+        QApplication.sendEvent(combo, event)
+
+    wheel(-120)
+    wheel(120)
+    assert combo.currentIndex() == before
+    assert view.state.settings["audio_action"] == "trim"
+
+
 def test_reset_restores_manifest_defaults(opened):
     _shell, view, screen = opened
     screen.quality.slider.setValue(55)
@@ -497,7 +800,7 @@ def test_ui_only_keys_never_reach_the_engine():
     from media_tool.screens.images import DEFAULTS
     from media_tool.screens.video import DEFAULTS as VIDEO_DEFAULTS
 
-    for defaults in (DEFAULTS, VIDEO_DEFAULTS):
+    for defaults in (DEFAULTS, VIDEO_DEFAULTS, AUDIO_DEFAULTS):
         settings = dict(defaults, _selection_known=True)
         clean = without_ui_keys(settings)
         assert "_selection_known" not in clean

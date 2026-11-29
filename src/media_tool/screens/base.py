@@ -15,7 +15,7 @@ from typing import Any, Iterable, Mapping, Sequence
 from PySide6.QtCore import QThread, Signal
 
 from ..core.contracts import FileRecord
-from ..domain import category
+from ..domain import AUDIO_EXTS, category
 
 
 IMAGE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"})
@@ -29,6 +29,12 @@ VIDEO_SUFFIXES = frozenset({
 VIDEO_FILTER = (
     "Videos (*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.wmv *.flv *.mpg *.mpeg "
     "*.ts *.mts *.m2ts *.3gp *.ogv);;All files (*)"
+)
+AUDIO_SUFFIXES = frozenset(AUDIO_EXTS) | VIDEO_SUFFIXES
+AUDIO_FILTER = (
+    "Audio and video (*.mp3 *.wav *.flac *.aac *.ogg *.m4a *.opus *.wma "
+    "*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.wmv *.flv *.mpg *.mpeg *.ts "
+    "*.mts *.m2ts *.3gp *.ogv);;All files (*)"
 )
 
 
@@ -96,6 +102,12 @@ def core_records(paths: Iterable[str]) -> tuple[FileRecord, ...]:
 def without_ui_keys(settings: Mapping[str, Any]) -> dict[str, Any]:
     """Drop view-only keys (leading underscore) before an engine sees them."""
     return {name: value for name, value in settings.items() if not name.startswith("_")}
+
+
+def ordered_selection(selected: Iterable[str], inputs: Iterable[str]) -> tuple[str, ...]:
+    """Store a selection in input order, so a tab reopens exactly as it was."""
+    chosen = set(selected)
+    return tuple(path for path in inputs if path in chosen)
 
 
 @dataclass
