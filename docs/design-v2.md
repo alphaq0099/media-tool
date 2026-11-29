@@ -90,32 +90,38 @@ AppContext (one per process)
 ├── EngineRegistry
 ├── WorkspaceManager
 │   ├── Window A (QMainWindow)
-│   │   ├── Session "Images"   ── JobLane
-│   │   └── Session "Video"    ── JobLane
+│   │   ├── Tab 1 ── Home, Session "Images" ── JobLane, Session "Video" ── JobLane
+│   │   └── Tab 2 ── Home, Session "Images" ── JobLane
 │   └── Window B (QMainWindow)
-│       └── Session "Live Archive" ── ServiceLane
+│       └── Tab 3 ── Home, Session "Live Archive" ── ServiceLane
 └── ActivityHub (read-only aggregation for the strip and drawer)
 ```
 
 - One process. A second launch forwards its paths over `QLocalServer` to the running instance.
+- A **Tab** is a workspace, not an engine. It starts on Home and may hold one session per
+  engine. Two tabs may both hold Video; switching engines inside a tab keeps the other drafts
+  and lanes alive. Closing a tab closes every session it holds.
 - A **Session** owns view state only: engine id, inputs, settings draft, plan, filters,
   scroll and selection. Jobs are global rows tagged with `session_id`.
 - A **JobLane** is a per-session queue and runner. Starting work in one tab never waits on
   another. There is no global semaphore.
 - **Activity** is a projection over all lanes: running, queued, done, failed, services.
-  It never throttles anything; it reports.
-- Closing a tab with a running job offers *Keep running* (job continues, tab can be reopened)
-  or *Cancel*.
-- Detaching moves the session and its lane into a new top-level window. Jobs survive.
+  It never throttles anything; it reports. A tab badge sums its sessions; a dot marks a
+  busy session that is not the one on screen.
+- Closing a tab with a running job offers *Keep running* (the whole tab, with its lanes, is
+  parked and can be reopened from Activity) or *Cancel*.
+- Detaching moves a tab, with every session and lane it holds, into a new top-level window.
+  Jobs survive.
 
 ### 4.2 Persistence
 
-- SQLite schema 23 adds `session_id` and lane position to jobs, plus `sessions` (one row per
-  tab: engine, title, view state JSON, window key, order) and `window_state` (window geometry).
-  Existing rows get `NULL` and appear under Background/History.
+- SQLite schema 24 adds `tabs` (window key, strip position, ordered session ids, active
+  session) and a `tab` column on `sessions`; jobs keep `session_id` and lane position.
+  `window_state` still holds window geometry. Schema-23 history migrates by giving every
+  saved session its own tab, so no inputs or titles are lost.
 - WAL mode, short transactions, one connection per worker thread.
-- Session restore: open tabs, window geometry, inputs, settings draft, scroll position.
-  Interrupted jobs restore as interrupted and offer Retry.
+- Session restore: open tabs, window geometry, inputs, settings draft, scroll position and the
+  tab each session belonged to. Interrupted jobs restore as interrupted and offer Retry.
 - A saved session stores view state only, never a runnable plan: a stale preview can be shown
   again, but every run re-plans against the files as they are now.
 - `OwnerLock` (`queue.lock`) stays: one instance, many windows.
@@ -515,7 +521,7 @@ window is untouched. Modules, all under `src/media_tool/sessions/`:
 | Module | Responsibility |
 |---|---|
 | `state.py` | `SessionState` (frozen) and tolerant JSON decode; duplicates dropped, broken rows skipped |
-| `workspace.py` | session ids, titles, tab order, window keys, detach/attach, persistence |
+| `workspace.py` | tab and session ids, titles, tab membership/order, window keys, detach/attach, persistence |
 | `lane.py` | `JobLane`: one condition-driven worker per busiest tab; jobs run in submission order |
 | `hub.py` | `ActivityHub` and immutable `Activity` snapshots for the strip and drawer |
 | `window.py` | `SessionWindow`, `SessionShell`, tab row, collapsed Activity strip, detach, close policy |
@@ -537,10 +543,11 @@ Rules the code enforces:
 - Restored tabs keep inputs and settings, but their preview summary is a label only. The run
   button re-plans.
 
-See `tests/test_sessions.py` (20 tests) for the contract: schema 22→23 migration keeps rows,
-two lanes run concurrently, cancel keeps later jobs, a real copy job runs through the shared
-store, detach survives a running job, quitting keeps tabs, IPC forwards paths and closes the
-peer as receipt.
+See `tests/test_sessions.py` (29 tests) for the contract: schema 22→24 migration keeps rows,
+schema-23 sessions are grouped into one tab each, a tab holds one session per engine while the
+same engine may run in another tab, two lanes run concurrently, cancel keeps later jobs, a real
+copy job runs through the shared store, detach survives a running job, quitting keeps tabs and
+their grouping, IPC forwards paths and closes the peer as receipt.
 
 Launch the preview with `python run.py --v2 [paths…]`. The classic window stays the default
 until M3 replaces its screens. `--v2` also honours `--theme light`, `--screenshot` and
@@ -557,7 +564,7 @@ layout lands, so the shell, lanes and persistence stay exercised by every tab.
 | `screens/__init__.py` | `make_screen(view)`: one branch per engine, everything else falls back |
 | `screens/base.py` | `PlanTask` (one short-lived `QThread` per plan), core-input translation, header-only dimensions, decimal sizes |
 | `screens/images.py` | Head, drop zone, input table, inspector groups, run bar, plan sheet |
-| `screens/home.py` | Rail landing page: sessions, live lane counts, engine cards |
+| `screens/home.py` | A tab's start page: this tab's engines, live lane counts, engine cards, drop target |
 | `screens/placeholder.py` | Interim screen for engines that have no layout yet |
 | `screens/sheet.py` | In-window sheet (plan preview, engine list, messages) with a theme-aware scrim |
 | `screens/palette.py` | Ctrl+K palette over tabs, engines and actions |
@@ -583,23 +590,51 @@ Verified by hand and in `tests/test_screens.py`: a two-image plan previews, star
 WebP through the shared store, writes both targets and clears the tab badge; the same flow runs
 in light and dark, wide and narrow, and survives a theme switch with the draft intact.
 
+### 9.3 Tabs as workspaces (as built)
+
+The first M3 tab model held one session per tab. The shipped model is browser-style containers
+with one extra rule: a tab may hold one session per engine, so work is never lost by switching.
+
+- `+` opens a Home tab in the current window. The rail's Home entry returns the current tab to
+  its start page; it does not switch windows or open anything.
+- Picking an engine from Home, the rail, or `Ctrl+K` activates that engine **in the current
+  tab**, creating its session on first use. Tabs are not limited by engine: two tabs can both
+  run Video, each with its own lane.
+- Switching engines inside a tab only changes which page is visible. Inputs, settings,
+  selection and a running lane stay with each session; the tab label and icon follow the
+  visible session. The badge counts work across the tab and a dot marks a hidden busy session.
+- `open_paths` (forwarded launch, clipboard, a drop on Home) fills the active tab when it is on
+  Home; when it already shows an engine it opens a new tab, so the current draft is not
+  disturbed.
+- Closing, detaching and *Keep running* are tab-level operations: they take every engine in the
+  tab with them. Activity still reveals the exact session that reported the event.
+- Persistence is `TabState` (`id`, `window`, `position`, ordered sessions, active session) plus
+  the session's `tab` id. Empty Home tabs survive a restart; sessions saved by schema 23 are
+  grouped into one tab each on first load.
+
+The probe shots in `artifacts/m3/` cover a Home tab, two Video tabs, Images and Video sharing a
+tab with an Images job reporting while Video is visible, Home listing this tab's engines, and
+light/narrow Home.
+
 ---
 
 ## 10. Testing
 
-- Existing pytest suite must stay green at every milestone. Last M3 run: 1138 passed,
-  7 skipped (29:36 on Windows). M2 was 1128 passed.
+- Existing pytest suite must stay green at every milestone. Last M3 run: 1150 passed,
+  7 skipped (30:14 on Windows). M2 was 1128 passed.
 - New: registry contract tests (manifest, discovery, duplicates, broken entries, hash pin) —
   `tests/test_engine_registry.py`.
 - New: style-lab tests — shell geometry at 1440/1024, compact mode, non-blank render, theme
   switch, structure gate — `tests/test_style_lab.py`.
 - New: engine protocol tests using the wrapped built-ins — `tests/test_builtin_adapters.py`
   (manifest/settings invariants, loader, Images/Archives/Rename/Folders end to end, cancellation).
-- New: session tests — `tests/test_sessions.py` (restore round-trip, schema migration, lanes
-  running side by side, cancellation, real job through the shared store, activity counts,
+- New: session tests — `tests/test_sessions.py` (29: restore round-trip, schema 23→24 tab
+  grouping, multi-engine tabs, duplicate engines in separate tabs, lanes running side by side,
+  cancellation, real job through the shared store, activity counts, tab badge/dot,
   detach/close policy, single-instance forwarding).
-- New: screen tests — `tests/test_screens.py` (Images composition, draft persistence across a
-  pane rebuild, selection/removal, filters, preview→start→outputs end to end, reset defaults).
+- New: screen tests — `tests/test_screens.py` (13: Images composition, draft persistence across
+  a pane rebuild, selection/removal, filters, preview→start→outputs end to end, reset defaults,
+  Home engine chooser, drop-on-Home routing, per-tab session list).
 - New: screenshot diff harness (`scripts/capture_design_lab.py`), run manually; the gate test
   runs automatically when the local prototype shots exist.
 - Manual: keyboard-only pass, 125/150/200 % DPI, light/dark, reduce motion.

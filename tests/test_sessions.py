@@ -161,6 +161,52 @@ def test_workspace_opens_titles_detaches_and_restores(tmp_path):
         store.close()
 
 
+def test_a_tab_holds_one_session_per_engine_and_restores_them(tmp_path):
+    store = Store(tmp_path / "history")
+    try:
+        workspace = Workspace(store)
+        tab = workspace.open_tab()
+        images = workspace.open("images", tab=tab.id)
+        video = workspace.open("video", tab=tab.id)
+        workspace.activate(tab.id, images.id)
+        with pytest.raises(ValueError):
+            workspace.open("images", tab=tab.id)
+        # The same engine in another tab is a different session, not a clash.
+        other = workspace.open_tab(position=1)
+        second_images = workspace.open("images", tab=other.id)
+        assert second_images.id != images.id
+
+        workspace.attach(tab.id, "w1")
+        reopened = Workspace(store)
+        reopened.restore()
+        saved = reopened.tab(tab.id)
+        assert saved.sessions == (images.id, video.id)
+        assert saved.active == images.id
+        assert saved.window == "w1"
+        assert reopened.tab(other.id).sessions == (second_images.id,)
+    finally:
+        store.close()
+
+
+def test_schema_23_sessions_get_their_own_tab_on_restore(tmp_path):
+    store = Store(tmp_path / "history")
+    try:
+        store.save_session("a", "images", "Images", "{}", "main", 0)
+        store.save_session("b", "video", "Video", "{}", "main", 1)
+        workspace = Workspace(store)
+        states = workspace.restore()
+        assert [state.id for state in states] == ["a", "b"]
+        tabs = workspace.tabs()
+        assert len(tabs) == 2
+        for state in states:
+            tab = workspace.tab_for_session(state.id)
+            assert tab is not None
+            assert tab.sessions == (state.id,)
+            assert tab.active == state.id
+    finally:
+        store.close()
+
+
 def test_workspace_reorders_and_moves_between_windows(tmp_path):
     store = Store(tmp_path / "history")
     try:
@@ -194,14 +240,19 @@ def test_schema_22_history_upgrades_to_sessions(tmp_path):
         """)
     store = Store(directory)
     try:
-        assert store.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA == 23
+        assert store.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA == 24
         columns = {row[1] for row in store.db.execute("PRAGMA table_info(jobs)")}
         assert {"session_id", "lane_position"} <= columns
         assert store.jobs()[0]["session_id"] is None
+        assert {row[1] for row in store.db.execute("PRAGMA table_info(tabs)")} >= {
+            "id", "window", "position", "sessions", "active"}
 
-        store.save_session("s1", "images", "Images", "{}", "main", 0)
+        store.save_session("s1", "images", "Images", "{}", "main", 0, "t1")
+        store.save_tab("t1", "main", 0, ["s1"], "s1")
         store.save_window("main", "AAAA")
         assert [row["id"] for row in store.sessions()] == ["s1"]
+        assert store.sessions()[0]["tab"] == "t1"
+        assert store.tabs()[0]["sessions"] == '["s1"]'
         assert store.window_state() == {"main": "AAAA"}
         assert store.session_jobs("s1") == []
     finally:
@@ -322,15 +373,102 @@ def test_lane_runs_a_real_job_through_the_shared_store(tmp_path):
         store.close()
 
 
-def test_quitting_keeps_tabs_for_the_next_launch(tmp_path, qapp):
+def test_new_tab_starts_on_home(shell):
+    main = shell.main
+    assert main.tabs
+    tab_id = main.current_tab()
+    assert shell.workspace.tab(tab_id).on_home
+    assert main.pages[tab_id].pages.currentWidget() is main.pages[tab_id].home
+    assert main.tabbar._tabs[0].label == "New tab"
+
+
+def test_rail_adds_engines_to_the_current_tab(shell):
+    main = shell.main
+    tab_id = main.current_tab()
+    main._rail_selected("images")
+    images = main.current_session()
+    assert shell.views[images].state.engine_id == "images"
+    assert main.tabs == [tab_id]
+
+    main.show_home()
+    assert shell.workspace.tab(tab_id).on_home
+    main._rail_selected("video")
+    video = main.current_session()
+    assert shell.views[video].state.engine_id == "video"
+    assert main.tabs == [tab_id]
+    assert [shell.views[item].state.engine_id for item in main.views] == ["images", "video"]
+
+    # Returning to an engine in the same tab focuses it; nothing new is made.
+    main._rail_selected("images")
+    assert main.current_session() == images
+    assert len(shell.views) == 2
+
+
+def test_switching_engines_keeps_the_old_draft(shell, tmp_path):
+    main = shell.main
+    tab_id = main.current_tab()
+    photo = tmp_path / "photo.png"
+    photo.write_bytes(b"x")
+    images = shell.open_in_tab(tab_id, "images", inputs=[str(photo)])
+    images.state.settings["image_quality"] = 41
+
+    video = shell.open_in_tab(tab_id, "video")
+    assert main.current_session() == video.state.id
+    assert shell.views[images.state.id] is images
+
+    back = shell.open_in_tab(tab_id, "images")
+    assert back is images
+    assert main.current_session() == images.state.id
+    assert back.state.inputs == (str(photo),)
+    assert back.state.settings["image_quality"] == 41
+    assert len(main.tabs) == 1
+
+
+def test_two_tabs_can_run_the_same_engine(shell):
+    main = shell.main
+    first_tab = main.current_tab()
+    first = shell.open_in_tab(first_tab, "video")
+    second_tab = shell.new_tab(main)
+    assert main.current_tab() == second_tab
+    assert shell.workspace.tab(second_tab).on_home
+    second = shell.open_in_tab(second_tab, "video")
+    assert second is not first
+    assert len(main.tabs) == 2
+    assert [shell.views[item].state.engine_id for item in main.views] == ["video", "video"]
+
+
+def test_open_paths_uses_a_home_tab_but_not_a_busy_one(shell, tmp_path):
+    photo = tmp_path / "photo.png"
+    photo.write_bytes(b"x")
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"x")
+
+    main = shell.main
+    home = main.current_tab()
+    opened = shell.open_paths([str(photo)], main)
+    assert opened is not None
+    assert shell.workspace.tab_for_session(opened.state.id).id == home
+    assert len(main.tabs) == 1
+
+    # The active tab now shows Images, so unrelated files get their own tab.
+    other = shell.open_paths([str(clip)], main)
+    assert other is not None and len(main.tabs) == 2
+    assert shell.views[other.state.id].state.engine_id == "video"
+    assert shell.workspace.tab_for_session(other.state.id).id != home
+
+
+def test_quitting_keeps_tabs_and_their_engines(tmp_path, qapp):
     from media_tool.sessions.window import SessionShell
 
     store = Store(tmp_path / "history")
     try:
         controller = SessionShell(store, None)
         controller.start(restore=False)
-        first = next(iter(controller.views))
-        second = controller.open("audio").state.id
+        tab_id = controller.main.current_tab()
+        first = controller.open_in_tab(tab_id, "images").state.id
+        second = controller.open_in_tab(tab_id, "video").state.id
+        other_tab = controller.new_tab(controller.main)
+        third = controller.open_in_tab(other_tab, "audio").state.id
         # No busy lane, so quitting closes views without a dialog.
         assert controller.window_closing(controller.main)
         assert controller.views == {}
@@ -338,10 +476,30 @@ def test_quitting_keeps_tabs_for_the_next_launch(tmp_path, qapp):
             window.deleteLater()
 
         reopened = SessionShell(store, None)
-        restored = {state.id for state in reopened.workspace.restore()}
-        assert restored == {first, second}
+        reopened.workspace.restore()
+        saved = reopened.workspace.tab(tab_id)
+        assert saved is not None and saved.sessions == (first, second)
+        assert saved.active == second
+        assert reopened.workspace.tab(other_tab).sessions == (third,)
+        assert {state.id for state in reopened.workspace.sessions()} == {first, second, third}
     finally:
         store.close()
+
+
+def test_theme_switch_rebuilds_every_pane_in_a_multi_engine_tab(shell):
+    main = shell.main
+    tab_id = main.current_tab()
+    shell.open_in_tab(tab_id, "images")
+    shell.open_in_tab(tab_id, "video")
+    before = {session_id: view.pane for session_id, view in shell.views.items()}
+    shell.set_theme("light")
+    page = main.pages[tab_id]
+    for session_id, old_pane in before.items():
+        new_pane = shell.views[session_id].pane
+        assert new_pane is not old_pane
+        assert page.session_pages[session_id] is new_pane
+        assert page.pages.indexOf(new_pane) >= 0
+    assert page.pages.currentWidget() is page.session_pages[main.current_session()]
 
 
 def test_theme_switch_rebuilds_panes_and_keeps_sessions(shell):
@@ -415,48 +573,65 @@ def shell(tmp_path, qapp):
 
 def test_tabs_open_close_and_detach(shell):
     main = shell.main
-    assert main.views == [next(iter(shell.views))]
-    images = main.views[0]
-    video = shell.open("video").state.id
+    tab_id = main.current_tab()
+    images = shell.open_in_tab(tab_id, "images").state.id
+    video = shell.open_in_tab(tab_id, "video").state.id
     assert main.views == [images, video]
-    assert main.tabs._tabs[1].label == "Video"
+    assert main.tabbar._tabs[0].label == "Video"
 
     detached = shell.detach(video, main)
-    assert detached is not None and detached.views == [video]
-    assert main.views == [images]
-    assert shell.views[video].lane is shell.views[video].lane
+    assert detached is not None and detached.views == [images, video]
+    assert main.views == []
+    assert main.tabs  # the main window keeps a fresh Home tab
+    assert shell.workspace.tab_for_session(video).window == detached.window_key
 
+    # A tab closes as one unit, with every engine it held.
     shell.close_session(video)
-    assert video not in shell.views
+    assert images not in shell.views and video not in shell.views
     assert detached.views == []
 
 
 def test_simulated_job_updates_tab_and_activity(shell):
-    view = shell.views[next(iter(shell.views))]
+    view = shell.open("images")
     view.simulate()
     assert pump(lambda: view.lane.status().done == 1, timeout=10)
-    assert pump(lambda: not shell.main.tabs._tabs[0].running, timeout=10)
+    assert pump(lambda: not shell.main.tabbar._tabs[0].running, timeout=10)
     assert shell.activity().done == 1
     assert shell.main.activity.summary.text() == "1 done"
     job = shell.store.session_jobs(view.state.id)[0]
     assert job["state"] == "succeeded"
 
 
+def test_tab_badge_aggregates_every_engine_in_it(shell):
+    main = shell.main
+    tab_id = main.current_tab()
+    images = shell.open_in_tab(tab_id, "images")
+    shell.open_in_tab(tab_id, "video")
+    images.simulate()
+    assert pump(lambda: main.tabbar._tabs[0].badge is not None, timeout=10)
+    # The tab is showing Video, so Images' work is marked with a dot.
+    assert main.tabbar._tabs[0].dot is True
+    images.lane.cancel()
+    assert pump(lambda: not images.lane.busy, timeout=10)
+
+
 def test_closing_a_busy_tab_can_keep_it_running(shell):
     from media_tool.sessions.window import CLOSE_BACKGROUND
 
-    view = shell.views[next(iter(shell.views))]
+    view = shell.open("images")
     session_id = view.state.id
+    tab_id = shell.workspace.tab_for_session(session_id).id
     view.simulate()
     assert pump(lambda: view.lane.status().running is not None, timeout=10)
     shell.close_session(session_id, CLOSE_BACKGROUND)
     # The tab is gone from every window, but the lane and its job survive.
     assert session_id in shell.views
-    assert session_id in shell.background
+    assert tab_id in shell.background
+    assert tab_id in shell.parked
     assert all(session_id not in window.views for window in shell.windows.values())
     assert shell.workspace.get(session_id) is not None
     shell.reveal(session_id)
-    assert session_id not in shell.background
+    assert tab_id not in shell.background
     assert session_id in shell.main.views
     assert pump(lambda: view.lane.status().done == 1, timeout=10)
 
@@ -472,7 +647,7 @@ def test_detach_keeps_the_running_job_in_the_new_window(shell):
     assert window.views == [session_id]
     assert shell.workspace.get(session_id).window == window.window_key
     assert pump(lambda: view.lane.status().done == 1, timeout=10)
-    assert window.tabs._tabs[0].badge is None
+    assert window.tabbar._tabs[0].badge is None
     shell.close_session(session_id)
     assert session_id not in shell.views
     assert session_id not in window.views

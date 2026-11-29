@@ -54,6 +54,7 @@ class SessionState:
     id: str
     engine_id: str
     title: str
+    tab: str = ""
     inputs: tuple[str, ...] = ()
     settings: Mapping[str, Any] = field(default_factory=dict)
     plan_summary: str = ""
@@ -91,7 +92,8 @@ class SessionState:
 
     @classmethod
     def from_json(cls, session_id: str, engine_id: str, title: str, raw: Any,
-                  window: str = "", position: int = 0, updated: str = "") -> "SessionState":
+                  window: str = "", position: int = 0, updated: str = "",
+                  tab: str = "") -> "SessionState":
         """Build a session from a stored JSON string, tolerating older shapes."""
         data: Mapping[str, Any] = {}
         if isinstance(raw, Mapping):
@@ -108,6 +110,7 @@ class SessionState:
             id=str(session_id),
             engine_id=str(engine_id),
             title=_text(title) or str(engine_id),
+            tab=_text(tab, 64),
             inputs=_paths(data.get("inputs")),
             settings=dict(settings) if isinstance(settings, Mapping) else {},
             plan_summary=_text(data.get("plan_summary"), 400),
@@ -123,7 +126,7 @@ class SessionState:
         return cls.from_json(
             row["id"], row["engine_id"], row["title"], row.get("state", "{}"),
             window=row.get("window", ""), position=row.get("position", 0),
-            updated=row.get("updated", ""),
+            updated=row.get("updated", ""), tab=row.get("tab", ""),
         )
 
 

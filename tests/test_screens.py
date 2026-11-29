@@ -176,25 +176,71 @@ def test_reset_restores_manifest_defaults(opened):
     assert rebuilt.format_seg.current() == 0
 
 
-def test_rail_focuses_existing_tab_or_opens_one(shell):
+def test_rail_focuses_existing_engine_or_adds_it_to_the_tab(shell):
     main = shell.main
+    tab_id = main.current_tab()
+    shell.open_in_tab(tab_id, "images")
     first = main.current_id()
-    engine = shell.views[first].state.engine_id
     main.show_home()
-    main._rail_selected(engine)
-    assert main.content.currentWidget() is main.stage
+    assert shell.workspace.tab(tab_id).on_home
+    main._rail_selected("images")
     assert main.current_id() == first
     main._rail_selected("video")
     assert len(main.views) == 2
     assert shell.views[main.current_id()].state.engine_id == "video"
+    assert main.tabs == [tab_id]
 
 
-def test_reveal_from_home_shows_the_stage(shell, images):
+def test_home_chooser_opens_an_engine_in_its_own_tab(shell):
+    main = shell.main
+    tab_id = main.current_tab()
+    page = main.pages[tab_id]
+    page.home.open_engine("audio")
+    assert main.tabs == [tab_id]
+    assert shell.views[main.current_id()].state.engine_id == "audio"
+    page.home.open_engine("video")
+    assert shell.views[main.current_id()].state.engine_id == "video"
+    assert len(main.views) == 2
+
+
+def test_dropping_files_on_home_fills_that_tab(shell, images):
+    from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+    from PySide6.QtGui import QDropEvent
+
+    main = shell.main
+    tab_id = main.current_tab()
+    home = main.pages[tab_id].home
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(path) for path in images])
+    event = QDropEvent(QPointF(20, 20), Qt.DropAction.CopyAction, mime,
+                       Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    home.dropEvent(event)
+    assert main.tabs == [tab_id]
+    view = shell.views[main.current_session()]
+    assert view.state.engine_id == "images"
+    assert [Path(path) for path in view.state.inputs] == [Path(path) for path in images]
+
+
+def test_home_lists_this_tabs_engines(shell, images):
+    main = shell.main
+    tab_id = main.current_tab()
+    home = main.pages[tab_id].home
+    home.refresh()
+    assert home._session_rows.count() == 1  # the empty-tab note
+    shell.open_in_tab(tab_id, "images", inputs=images)
+    shell.open_in_tab(tab_id, "video")
+    home.refresh()
+    assert home._session_rows.count() == 2
+    assert "2 engines" in home.stat_sessions.text()
+
+
+def test_reveal_from_home_shows_the_engine_page(shell, images):
     main = shell.main
     view = shell.open("images", inputs=images)
+    tab = main.pages[main.current_tab()]
     main.show_home()
     shell.reveal(view.state.id)
-    assert main.content.currentWidget() is main.stage
+    assert tab.pages.currentWidget() is view.pane
     assert main.current_id() == view.state.id
     assert main.windowTitle().endswith("— Media Tool")
 

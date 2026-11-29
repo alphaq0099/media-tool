@@ -8,7 +8,7 @@ from __future__ import annotations
 from .hub import Activity, ActivityEntry, ActivityHub, summarise
 from .lane import JobLane, LaneEvent, LaneStatus, default_runner
 from .state import SessionState, restore
-from .workspace import ENGINE_ORDER, MAIN, Workspace, engine_for_paths
+from .workspace import ENGINE_ORDER, MAIN, TabState, Workspace, engine_for_paths
 
 __all__ = [
     "Activity",
@@ -20,6 +20,7 @@ __all__ = [
     "LaneStatus",
     "MAIN",
     "SessionState",
+    "TabState",
     "Workspace",
     "default_runner",
     "engine_for_paths",

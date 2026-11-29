@@ -1,10 +1,10 @@
 """The M2 workspace window: real tabs, real lanes, real detach.
 
-This is not the M3 repaint. It is the multi-use skeleton the repaint needs:
-a native frame with a tab row, one live session per tab, a per-session job lane,
-a data-driven Activity strip, tabs that detach into their own windows, and a
-single shared job store. Each tab's screen is a placeholder until the M3 work
-lands; the plumbing around it is final.
+A native frame with browser-style tabs, a per-session job lane and a
+data-driven Activity strip. A tab is a workspace: it starts on Home and can
+hold one session per engine, each with its own draft and lane, so switching
+from Images to Video never throws work away. Tabs detach into their own
+windows and share one job store.
 
 Nothing here polls. Lanes wake on submit and stop when their queue drains, the
 strip repaints only when a lane reports an event, and a hidden tab keeps its
@@ -45,7 +45,7 @@ from ..services import ScanWorker
 from .hub import Activity, ActivityHub
 from .lane import JobLane, LaneEvent
 from .state import SessionState
-from .workspace import ENGINE_ORDER, MAIN, Workspace
+from .workspace import ENGINE_ORDER, MAIN, Workspace, engine_for_paths
 
 ENGINE_ICONS = {
     "images": "image",
@@ -447,15 +447,117 @@ class ActivityStrip(QFrame):
             self.body_rows.addWidget(row)
 
 
+class TabPage(QWidget):
+    """One tab's pages: its Home chooser and one pane per engine session."""
+
+    def __init__(self, window: "SessionWindow", tab_id: str, theme: Theme):
+        super().__init__()
+        self.window = window
+        self.tab_id = tab_id
+        self.theme = theme
+        self.setObjectName("TabPage")
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        self.pages = QStackedWidget()
+        self.pages.setObjectName("Stage")
+        column.addWidget(self.pages)
+        self.home = self._make_home()
+        self.pages.addWidget(self.home)
+        self.session_pages: dict[str, QWidget] = {}
+
+    def _make_home(self):
+        from ..screens.home import HomeScreen
+
+        return HomeScreen(self.window.shell, self.window, self.theme, self.tab_id)
+
+    def rebind(self, window: "SessionWindow", theme: Theme) -> None:
+        """Move this tab to another window (detach) and refresh its Home page."""
+        self.window = window
+        self.retheme(theme)
+
+    def add_session(self, view: "SessionView", activate: bool = True) -> None:
+        session_id = view.state.id
+        if session_id in self.session_pages:
+            if activate:
+                self.show_session(session_id)
+            return
+        self.pages.addWidget(view.pane)
+        self.session_pages[session_id] = view.pane
+        if activate:
+            self.show_session(session_id)
+
+    def remove_session(self, session_id: str) -> None:
+        pane = self.session_pages.pop(session_id, None)
+        if pane is None:
+            return
+        if self.pages.currentWidget() is pane:
+            self.show_home()
+        self.pages.removeWidget(pane)
+        pane.hide()
+        pane.setParent(None)
+
+    def show_session(self, session_id: str) -> bool:
+        pane = self.session_pages.get(session_id)
+        if pane is None:
+            return False
+        self.pages.setCurrentWidget(pane)
+        return True
+
+    def show_home(self) -> None:
+        self.pages.setCurrentWidget(self.home)
+        if hasattr(self.home, "refresh"):
+            self.home.refresh()
+
+    def current_session(self) -> str:
+        current = self.pages.currentWidget()
+        for session_id, pane in self.session_pages.items():
+            if pane is current:
+                return session_id
+        return ""
+
+    def replace_pane(self, view: "SessionView", old: QWidget) -> None:
+        session_id = view.state.id
+        if session_id not in self.session_pages:
+            return
+        index = self.pages.indexOf(old)
+        if index < 0:
+            return
+        was_current = self.pages.currentWidget() is old
+        self.pages.removeWidget(old)
+        self.pages.insertWidget(index, view.pane)
+        self.session_pages[session_id] = view.pane
+        if was_current:
+            self.pages.setCurrentWidget(view.pane)
+        old.hide()
+        old.setParent(None)
+        old.deleteLater()
+
+    def retheme(self, theme: Theme) -> None:
+        self.theme = theme
+        old = self.home
+        index = self.pages.indexOf(old)
+        was_current = self.pages.currentWidget() is old
+        self.home = self._make_home()
+        self.pages.insertWidget(max(0, index), self.home)
+        self.pages.removeWidget(old)
+        old.hide()
+        old.setParent(None)
+        old.deleteLater()
+        if was_current:
+            self.pages.setCurrentWidget(self.home)
+
+
 class SessionWindow(QMainWindow):
-    """Native window holding one or more session tabs."""
+    """Native window holding browser-style tabs; each tab can hold many engines."""
 
     def __init__(self, shell: "SessionShell", window_key: str = MAIN):
         super().__init__()
         self.shell = shell
         self.window_key = window_key
         self.theme = shell.theme
-        self.views: list[str] = []
+        self.tabs: list[str] = []
+        self.pages: dict[str, TabPage] = {}
         self.setWindowTitle("Media Tool")
         self.setMinimumSize(720, 520)
         self.resize(1180, 760)
@@ -473,10 +575,10 @@ class SessionWindow(QMainWindow):
         root.setSpacing(0)
 
         self.titlebar = TitleBar(self.theme)
-        self.tabs = self.titlebar.tabs
-        self.tabs.tabSelected.connect(self._select)
-        self.tabs.tabClosed.connect(lambda tab_id: self.shell.request_close(tab_id, self))
-        self.tabs.addRequested.connect(self._add_menu)
+        self.tabbar = self.titlebar.tabs
+        self.tabbar.tabSelected.connect(self._select)
+        self.tabbar.tabClosed.connect(lambda tab_id: self.shell.request_close_tab(tab_id, self))
+        self.tabbar.addRequested.connect(self._new_tab)
         self.titlebar.paletteRequested.connect(lambda: self.shell.show_palette(self))
         self.titlebar.detachRequested.connect(self._detach_current)
         self.titlebar.themeToggle.connect(self.shell.toggle_theme)
@@ -498,14 +600,9 @@ class SessionWindow(QMainWindow):
         self.rail.settingsRequested.connect(lambda: self.shell.show_settings(self))
         workspace_row.addWidget(self.rail)
 
-        self.content = QStackedWidget()
-        self.content.setObjectName("Stage")
-        self.home = self._make_home()
-        self.content.addWidget(self.home)
         self.stage = QStackedWidget()
         self.stage.setObjectName("Stage")
-        self.content.addWidget(self.stage)
-        workspace_row.addWidget(self.content, 1)
+        workspace_row.addWidget(self.stage, 1)
         root.addWidget(workspace, 1)
 
         self.activity = ActivityStrip(self.theme)
@@ -518,14 +615,9 @@ class SessionWindow(QMainWindow):
         self.palette = PaletteOverlay(central, self.theme)
         self._shortcuts()
 
-    def _make_home(self):
-        from ..screens.home import HomeScreen
-
-        return HomeScreen(self.shell, self, self.theme)
-
     def _shortcuts(self) -> None:
         QShortcut(QKeySequence("Ctrl+K"), self, activated=lambda: self.shell.show_palette(self))
-        QShortcut(QKeySequence("Ctrl+T"), self, activated=self._add_menu)
+        QShortcut(QKeySequence("Ctrl+T"), self, activated=self._new_tab)
         QShortcut(QKeySequence("Ctrl+W"), self, activated=self._close_current)
         QShortcut(QKeySequence("Ctrl+Shift+D"), self, activated=self._detach_current)
         QShortcut(QKeySequence("Ctrl+H"), self, activated=self.show_home)
@@ -536,36 +628,158 @@ class SessionWindow(QMainWindow):
             self.restoreGeometry(QByteArray.fromBase64(saved.encode("ascii", "ignore")))
         return
 
-    # -- pages -----------------------------------------------------------
-    def show_home(self) -> None:
-        self.content.setCurrentWidget(self.home)
-        if hasattr(self.home, "refresh"):
-            self.home.refresh()
-        self.rail.set_active("home")
+    # -- tabs ------------------------------------------------------------
+    def current_tab(self) -> str:
+        current = self.stage.currentWidget()
+        for tab_id, page in self.pages.items():
+            if page is current:
+                return tab_id
+        return self.tabs[0] if self.tabs else ""
+
+    def current_session(self) -> str:
+        tab_id = self.current_tab()
+        tab = self.shell.workspace.tab(tab_id) if tab_id else None
+        return tab.active if tab is not None else ""
+
+    def current_id(self) -> str:
+        return self.current_session()
+
+    @property
+    def views(self) -> list[str]:
+        """Every session in this window, tab by tab (a tab holds many)."""
+        ordered: list[str] = []
+        for tab_id in self.tabs:
+            tab = self.shell.workspace.tab(tab_id)
+            if tab is not None:
+                ordered.extend(tab.sessions)
+        return ordered
+
+    def add_tab(self, tab_id: str, activate: bool = True) -> None:
+        tab = self.shell.workspace.tab(tab_id)
+        if tab is None:
+            return
+        page = self.pages.get(tab_id)
+        if page is None:
+            page = TabPage(self, tab_id, self.theme)
+            self.pages[tab_id] = page
+            self.stage.addWidget(page)
+        for session_id in tab.sessions:
+            view = self.shell.views.get(session_id)
+            if view is not None:
+                page.add_session(view, activate=False)
+        if tab.active and page.show_session(tab.active):
+            pass
+        else:
+            page.show_home()
+        if tab_id not in self.tabs:
+            self.tabs.append(tab_id)
+        if activate:
+            self.select_tab(tab_id)
+
+    def adopt(self, tab_id: str, page: TabPage) -> None:
+        """Take a page built in another window (detach or reveal from background)."""
+        page.rebind(self, self.theme)
+        self.pages[tab_id] = page
+        self.stage.addWidget(page)
+        if tab_id not in self.tabs:
+            self.tabs.append(tab_id)
+        tab = self.shell.workspace.tab(tab_id)
+        if tab is not None:
+            for session_id in tab.sessions:
+                view = self.shell.views.get(session_id)
+                if view is not None:
+                    page.add_session(view, activate=False)
+        page.hide()
+
+    def add_session(self, tab_id: str, view: "SessionView",
+                    activate: bool = True) -> None:
+        page = self.pages.get(tab_id)
+        if page is None:
+            self.add_tab(tab_id, activate=False)
+            page = self.pages[tab_id]
+        page.add_session(view, activate=False)
+        if activate:
+            self.shell.workspace.activate(tab_id, view.state.id)
+            self.select_tab(tab_id)
+            page.show_session(view.state.id)
+
+    def take_page(self, tab_id: str) -> TabPage | None:
+        """Remove a tab's widgets without destroying its sessions."""
+        page = self.pages.pop(tab_id, None)
+        was_current = page is not None and self.stage.currentWidget() is page
+        index = self.tabs.index(tab_id) if tab_id in self.tabs else -1
+        if index >= 0:
+            self.tabs.pop(index)
+        if page is not None:
+            self.stage.removeWidget(page)
+            page.hide()
+            page.setParent(None)
+        if was_current and self.tabs:
+            self.select_tab(self.tabs[min(max(index, 0), len(self.tabs) - 1)])
+        self.refresh_tabs()
+        return page
+
+    def delete_page(self, tab_id: str) -> None:
+        page = self.pages.pop(tab_id, None)
+        was_current = page is not None and self.stage.currentWidget() is page
+        index = self.tabs.index(tab_id) if tab_id in self.tabs else -1
+        if index >= 0:
+            self.tabs.pop(index)
+        if page is not None:
+            self.stage.removeWidget(page)
+            page.hide()
+            page.setParent(None)
+            page.deleteLater()
+        if was_current and self.tabs:
+            self.select_tab(self.tabs[min(max(index, 0), len(self.tabs) - 1)])
+        self.refresh_tabs()
+
+    def select_tab(self, tab_id: str) -> None:
+        if tab_id not in self.tabs or tab_id not in self.pages:
+            self.refresh_tabs()
+            return
+        page = self.pages[tab_id]
+        self.stage.setCurrentWidget(page)
+        tab = self.shell.workspace.tab(tab_id)
+        active = tab.active if tab is not None else ""
+        if not (active and page.show_session(active)):
+            page.show_home()
+        self.refresh_tabs()
+
+    def show_home(self, tab_id: str = "") -> None:
+        tab_id = tab_id or self.current_tab()
+        if not tab_id:
+            return
+        self.shell.workspace.home(tab_id)
+        page = self.pages.get(tab_id)
+        if page is not None:
+            page.show_home()
+        self.select_tab(tab_id)
 
     def show_stage(self) -> None:
-        self.content.setCurrentWidget(self.stage)
-        session_id = self.current_id()
-        view = self.shell.views.get(session_id) if session_id else None
-        self.rail.set_active(view.state.engine_id if view is not None else "home")
+        tab_id = self.current_tab()
+        if tab_id:
+            self.select_tab(tab_id)
 
     def _rail_selected(self, key: str) -> None:
         if key == "home":
             self.show_home()
             return
-        self.show_stage()
-        for session_id in self.views:
-            view = self.shell.views.get(session_id)
-            if view is not None and view.state.engine_id == key:
-                self._select(session_id)
-                return
-        self.shell.open(key, window=self)
-        self.refresh_tabs()
+        tab_id = self.current_tab()
+        if not tab_id:
+            self.shell.new_tab(self)
+            tab_id = self.current_tab()
+        if tab_id:
+            self.shell.open_in_tab(tab_id, key)
+            self.refresh_tabs()
 
     def _close_current(self) -> None:
-        session_id = self.current_id()
-        if session_id:
-            self.shell.request_close(session_id, self)
+        tab_id = self.current_tab()
+        if tab_id:
+            self.shell.request_close_tab(tab_id, self)
+
+    def _new_tab(self) -> None:
+        self.shell.new_tab(self)
 
     def show_sheet(self, title: str, subtitle: str, content: QWidget,
                    note: str = "", actions=()) -> None:
@@ -577,10 +791,11 @@ class SessionWindow(QMainWindow):
         width = event.size().width()
         compact = width < 940
         inspector = SIZES["inspector_compact"] if compact else SIZES["inspector"]
-        for session_id in self.views:
-            view = self.shell.views.get(session_id)
-            if view is not None:
-                view.pane.apply_responsive(compact, inspector)
+        for page in self.pages.values():
+            for session_id in list(page.session_pages):
+                view = self.shell.views.get(session_id)
+                if view is not None:
+                    view.pane.apply_responsive(compact, inspector)
         for overlay in (getattr(self, "sheet", None), getattr(self, "palette", None)):
             if overlay is not None:
                 overlay.setGeometry(self.centralWidget().rect())
@@ -589,106 +804,66 @@ class SessionWindow(QMainWindow):
         data = bytes(self.saveGeometry().toBase64()).decode("ascii")
         self.shell.store.save_window(self.window_key, data)
 
-    # -- tabs ------------------------------------------------------------
-    def current_id(self) -> str:
-        index = self.stage.currentIndex()
-        return self.views[index] if 0 <= index < len(self.views) else ""
-
-    def add_view(self, session_id: str, index: int | None = None) -> None:
-        view = self.shell.views[session_id]
-        position = len(self.views) if index is None else max(0, min(index, len(self.views)))
-        self.views.insert(position, session_id)
-        self.stage.insertWidget(position, view.pane)
-        self.refresh_tabs()
-        self.stage.setCurrentWidget(view.pane)
-        view.pane.setFocus()
-        view.pane.apply_responsive(self.width() < 940,
-                                   SIZES["inspector_compact"] if self.width() < 940
-                                   else SIZES["inspector"])
-
-    def remove_view(self, session_id: str) -> SessionView | None:
-        if session_id not in self.views:
-            return None
-        view = self.shell.views.get(session_id)
-        index = self.views.index(session_id)
-        self.views.pop(index)
-        pane = view.pane if view is not None else self.stage.widget(index)
-        if pane is not None:
-            self.stage.removeWidget(pane)
-            pane.setParent(None)
-        self.refresh_tabs()
-        return view
-
-    def replace_pane(self, view: SessionView, old: SessionPane) -> None:
-        index = self.stage.indexOf(old)
-        self.stage.removeWidget(old)
-        old.deleteLater()
-        if index >= 0:
-            self.stage.insertWidget(index, view.pane)
-            self.stage.setCurrentIndex(index)
-
     def refresh_tabs(self) -> None:
-        tabs: list[Tab] = []
-        for session_id in self.views:
-            view = self.shell.views.get(session_id)
-            if view is None:
+        rows: list[Tab] = []
+        active_tab = self.current_tab()
+        rail_key = "home"
+        for tab_id in self.tabs:
+            tab = self.shell.workspace.tab(tab_id)
+            if tab is None:
                 continue
-            status = view.lane.status()
+            view = self.shell.views.get(tab.active) if tab.active else None
+            statuses = [(session_id, self.shell.views[session_id].lane.status())
+                        for session_id in tab.sessions
+                        if session_id in self.shell.views]
+            jobs = sum(status.active for _session_id, status in statuses)
+            running = any(status.running for _session_id, status in statuses)
+            queued = any(status.queued for _session_id, status in statuses)
+            progress = max((status.progress for _session_id, status in statuses
+                            if status.running), default=0.0)
+            badge = str(jobs) if jobs else None
             # At 100% the worker is between the last progress callback and its
             # finish event; a numeric badge there would say "1" for a job that
             # has no work left to report.
-            badge = str(status.active) if status.active else None
-            if badge and status.running and not status.queued and status.progress >= 1.0:
+            if badge and running and not queued and progress >= 1.0:
                 badge = None
-            tabs.append(Tab(
-                id=session_id,
-                label=view.state.label,
-                icon=engine_icon(view.state.engine_id),
+            hidden_busy = any(status.busy for session_id, status in statuses
+                              if session_id != tab.active)
+            label = view.state.label if view is not None else (
+                "Home" if tab.sessions else "New tab")
+            rows.append(Tab(
+                id=tab_id,
+                label=label,
+                icon=engine_icon(view.state.engine_id) if view is not None else "grid",
                 badge=badge,
-                running=bool(status.running),
-                progress=status.progress,
+                dot=hidden_busy,
+                running=running,
+                progress=progress,
             ))
-        order = [tab.id for tab in tabs]
-        active = self.current_id()
-        if active not in order:
-            active = order[self.stage.currentIndex()] if 0 <= self.stage.currentIndex() < len(order) else (
-                order[0] if order else "")
-        self.tabs.set_tabs(tabs, active)
-        if self.content.currentWidget() is self.home:
+            if tab_id == active_tab and view is not None:
+                rail_key = view.state.engine_id
+        self.tabbar.set_tabs(rows, active_tab)
+        self.rail.set_active(rail_key)
+        if view_is_home(self, active_tab):
             self.setWindowTitle("Media Tool")
-        elif active:
-            self.setWindowTitle(f"{next(tab.label for tab in tabs if tab.id == active)} — Media Tool")
+        elif rows:
+            label = next((tab.label for tab in rows if tab.id == active_tab), "")
+            self.setWindowTitle(f"{label} — Media Tool" if label else "Media Tool")
         else:
             self.setWindowTitle("Media Tool")
 
-    def _select(self, session_id: str) -> None:
-        if session_id in self.views:
-            self.content.setCurrentWidget(self.stage)
-            self.stage.setCurrentWidget(self.shell.views[session_id].pane)
-            self.tabs.set_active(session_id)
-            self.refresh_tabs()
-            view = self.shell.views.get(session_id)
-            if view is not None:
-                self.rail.set_active(view.state.engine_id)
+    def _select(self, tab_id: str) -> None:
+        if tab_id not in self.tabs:
+            return
+        self.select_tab(tab_id)
+        view = self.shell.views.get(self.current_session())
+        if view is not None:
+            view.pane.setFocus()
 
     def _detach_current(self) -> None:
-        session_id = self.current_id()
-        if session_id:
-            self.shell.detach(session_id, self)
-
-    def _add_menu(self) -> None:
-        from PySide6.QtWidgets import QMenu
-
-        menu = QMenu(self)
-        for engine_id in self.shell.engine_order():
-            name = self.shell.engine_name(engine_id)
-            action = menu.addAction(name)
-            action.setIcon(icons.icon(engine_icon(engine_id), self.theme.text_2, 16))
-            action.triggered.connect(lambda _=False, engine=engine_id: self.shell.open(engine, window=self))
-        menu.addSeparator()
-        clipboard = menu.addAction("Open paths from clipboard…")
-        clipboard.triggered.connect(self.shell.open_from_clipboard)
-        menu.exec(self.tabs.mapToGlobal(self.tabs.rect().topRight()))
+        tab_id = self.current_tab()
+        if tab_id:
+            self.shell.detach_tab(tab_id, self)
 
     def closeEvent(self, event) -> None:  # noqa: N802
         if not self.shell.window_closing(self):
@@ -710,17 +885,8 @@ class SessionWindow(QMainWindow):
         self.activity.sessionActivated.connect(self.shell.reveal)
         self.root.replaceWidget(old, self.activity)
         old.deleteLater()
-        previous_home = self.content.widget(0)
-        showing_home = self.content.currentWidget() is previous_home
-        self.home = self._make_home()
-        self.content.insertWidget(0, self.home)
-        if previous_home is not None:
-            self.content.removeWidget(previous_home)
-            previous_home.hide()
-            previous_home.setParent(None)
-            previous_home.deleteLater()
-        if showing_home:
-            self.content.setCurrentWidget(self.home)
+        for page in self.pages.values():
+            page.retheme(theme)
         self.activity.refresh(self.shell.activity())
         for overlay in (self.sheet, self.palette):
             overlay.hide()
@@ -729,6 +895,12 @@ class SessionWindow(QMainWindow):
         self.sheet = SheetOverlay(self.centralWidget(), theme)
         self.palette = PaletteOverlay(self.centralWidget(), theme)
         self.refresh_tabs()
+
+
+def view_is_home(window: SessionWindow, tab_id: str) -> bool:
+    """True when a tab is showing its Home page, so the title stays generic."""
+    tab = window.shell.workspace.tab(tab_id) if tab_id else None
+    return tab is None or not tab.active
 
 
 class SessionShell(QObject):
@@ -744,9 +916,13 @@ class SessionShell(QObject):
         self.hub = ActivityHub()
         self.views: dict[str, SessionView] = {}
         self.windows: dict[str, SessionWindow] = {}
+        # Backgrounded tabs keep their pages alive but hidden. A tab id, not a
+        # session id: hiding one engine must not park its siblings.
+        self.parked: dict[str, TabPage] = {}
         self.background: set[str] = set()
         self.main: SessionWindow | None = None
         self.closing = False
+        self._closing_windows: set[str] = set()
 
     # -- naming ----------------------------------------------------------
     def engine_name(self, engine_id: str) -> str:
@@ -778,16 +954,20 @@ class SessionShell(QObject):
     def start(self, restore: bool = True) -> SessionWindow:
         self.main = SessionWindow(self, MAIN)
         self.windows[MAIN] = self.main
-        restored = list(self.workspace.restore()) if restore else []
-        if not restored:
-            restored = [self.workspace.open(self.default_engine())]
-        for state in restored:
-            self._create_view(state)
-            window = self._window_for(state.window or MAIN, show=False)
-            window.add_view(state.id)
-        self.main.refresh_tabs()
-        if restored:
-            self.main.show_stage()
+        tabs = list(self.workspace.restore_tabs()) if restore else []
+        if restore and not tabs:
+            tabs = []
+        for state in self.workspace.sessions():
+            if state.id not in self.views:
+                self._create_view(state)
+        for tab in tabs:
+            window = self.main if tab.window == MAIN else self._window_for(tab.window,
+                                                                           show=False)
+            window.add_tab(tab.id, activate=False)
+        if self.main.tabs:
+            self.main.select_tab(self.main.tabs[-1])
+        else:
+            self.new_tab(self.main)
         self.refresh()
         return self.main
 
@@ -805,26 +985,58 @@ class SessionShell(QObject):
             window.show()
             window.raise_()
 
-    def _window_with(self, session_id: str) -> SessionWindow | None:
+    def _window_with_tab(self, tab_id: str) -> SessionWindow | None:
         for window in self.windows.values():
-            if session_id in window.views:
+            if tab_id in window.tabs:
                 return window
         return None
+
+    def _window_with(self, session_id: str) -> SessionWindow | None:
+        tab = self.workspace.tab_for_session(session_id)
+        return self._window_with_tab(tab.id) if tab is not None else None
+
+    def window_with_session(self, session_id: str) -> SessionWindow | None:
+        window = self._window_with(session_id)
+        if window is None and self.workspace.tab_for_session(session_id) is not None:
+            # The tab is parked while its job keeps running; a sheet still
+            # needs a surface, and the main window is the one that survives.
+            return self.main
+        return window
+
+    def window_with_tab(self, tab_id: str) -> SessionWindow | None:
+        return self._window_with_tab(tab_id)
+
+    def _tab_busy(self, tab_id: str) -> int:
+        tab = self.workspace.tab(tab_id)
+        if tab is None:
+            return 0
+        return sum(1 for session_id in tab.sessions
+                   if session_id in self.views and self.views[session_id].lane.busy)
 
     def window_closing(self, window: SessionWindow) -> bool:
         """Return True when the window may close, honouring the close policy.
 
         Closing the main window is quitting the app, so tabs are kept in the
-        store and come back next launch. Closing a tab (or a detached window)
-        is an explicit close and forgets its session row.
+        store and come back next launch. Closing a detached window is an
+        explicit close and forgets the sessions it showed (or parks them if the
+        user chooses to keep their jobs running).
         """
+        key = window.window_key
+        if key in self._closing_windows:
+            return True
+        self._closing_windows.add(key)
+        try:
+            return self._window_closing(window)
+        finally:
+            self._closing_windows.discard(key)
+
+    def _window_closing(self, window: SessionWindow) -> bool:
         if window.window_key in self.windows:
             window.save_geometry()
         quitting = window is self.main and not self.closing
         if self.closing or quitting:
-            for session_id in list(window.views):
-                if session_id in self.views:
-                    self._close_view(session_id, window, CLOSE_CANCEL, keep_row=True)
+            for tab_id in list(window.tabs):
+                self._stop_tab(tab_id, keep=True)
             self.windows.pop(window.window_key, None)
             if quitting:
                 self.closing = True
@@ -832,18 +1044,16 @@ class SessionShell(QObject):
                     other.close()
             return True
 
-        busy = [session_id for session_id in list(window.views)
-                if session_id in self.views and self.views[session_id].lane.busy]
+        busy = [tab_id for tab_id in list(window.tabs) if self._tab_busy(tab_id)]
         choice = CLOSE_CANCEL
         if busy:
             answer = self._ask_close(len(busy))
             if answer is None:
                 return False
             choice = answer
-        for session_id in list(window.views):
-            if session_id in self.views:
-                self._close_view(session_id, window,
-                                 choice if session_id in busy else CLOSE_CANCEL)
+        for tab_id in list(window.tabs):
+            self._close_tab(tab_id, window,
+                            choice if tab_id in busy else CLOSE_CANCEL)
         self.windows.pop(window.window_key, None)
         return True
 
@@ -863,30 +1073,105 @@ class SessionShell(QObject):
             return CLOSE_CANCEL
         return None
 
-    # -- sessions --------------------------------------------------------
+    # -- sessions and tabs -----------------------------------------------
     def _create_view(self, state: SessionState) -> SessionView:
         view = SessionView(self, state)
         self.views[state.id] = view
         return view
 
-    def open(self, engine_id: str, inputs: Iterable[str] = (),
-             window: SessionWindow | None = None) -> SessionView:
+    def _ensure_attached(self, tab_id: str, window: SessionWindow) -> None:
+        if tab_id in window.pages:
+            return
+        page = self.parked.pop(tab_id, None)
+        if page is not None:
+            window.adopt(tab_id, page)
+        else:
+            window.add_tab(tab_id, activate=False)
+
+    def new_tab(self, window: SessionWindow | None = None) -> str:
+        """Open a new tab on its Home page."""
         target = window or self.main
-        state = self.workspace.open(engine_id, inputs=inputs, window=target.window_key)
+        tab = self.workspace.open_tab(window=target.window_key)
+        target.add_tab(tab.id)
+        target.show_home(tab.id)
+        self.refresh()
+        return tab.id
+
+    def open(self, engine_id: str, inputs: Iterable[str] = (),
+             window: SessionWindow | None = None,
+             tab: str = "") -> SessionView:
+        """Open an engine in a new tab (or in ``tab`` when one is given)."""
+        target = window or self.main
+        tab_id = tab
+        if not tab_id:
+            tab_state = self.workspace.open_tab(window=target.window_key)
+            tab_id = tab_state.id
+            target.add_tab(tab_id, activate=False)
+        else:
+            if self.workspace.tab(tab_id) is None:
+                raise KeyError(tab_id)
+            self._ensure_attached(tab_id, target)
+        state = self.workspace.open(engine_id, inputs=inputs,
+                                    window=target.window_key, tab=tab_id)
         view = self._create_view(state)
-        target.add_view(state.id)
-        target.show_stage()
+        target.add_session(tab_id, view)
+        target.select_tab(tab_id)
         self.refresh()
         return view
 
-    def open_paths(self, paths: Iterable[str], window: SessionWindow | None = None) -> SessionView:
-        target = window or self.main
-        state = self.workspace.open_paths(paths, window=target.window_key)
+    def open_in_tab(self, tab_id: str, engine_id: str,
+                    inputs: Iterable[str] = ()) -> SessionView:
+        """Switch a tab to an engine, keeping every other engine's draft alive."""
+        tab = self.workspace.tab(tab_id)
+        if tab is None:
+            raise KeyError(tab_id)
+        existing = next(
+            (session_id for session_id in tab.sessions
+             if session_id in self.views
+             and self.views[session_id].state.engine_id == engine_id),
+            "",
+        )
+        if existing:
+            view = self.views[existing]
+            if inputs:
+                view.add_inputs(inputs, persist=True)
+            self.workspace.activate(tab_id, existing)
+            window = self._window_with_tab(tab_id)
+            if window is None:
+                window = self.main
+                self.workspace.attach(tab_id, window.window_key)
+            self._ensure_attached(tab_id, window)
+            self.background.discard(tab_id)
+            window.select_tab(tab_id)
+            self.refresh()
+            return view
+        window = self._window_with_tab(tab_id)
+        if window is None:
+            window = self._window_for(tab.window or MAIN)
+            self.workspace.attach(tab_id, window.window_key)
+            self._ensure_attached(tab_id, window)
+        state = self.workspace.open(engine_id, inputs=inputs,
+                                    window=window.window_key, tab=tab_id)
         view = self._create_view(state)
-        target.add_view(state.id)
-        target.show_stage()
+        window.add_session(tab_id, view)
+        window.select_tab(tab_id)
+        self.background.discard(tab_id)
         self.refresh()
         return view
+
+    def open_paths(self, paths: Iterable[str],
+                   window: SessionWindow | None = None) -> SessionView | None:
+        entries = tuple(str(path) for path in paths if str(path).strip())
+        if not entries:
+            return None
+        target = window or self.main
+        tab_id = target.current_tab()
+        tab = self.workspace.tab(tab_id) if tab_id else None
+        if tab is not None and not tab.active:
+            # A tab still on Home takes the files; it becomes the matching
+            # engine's page. A tab already showing an engine is not disturbed.
+            return self.open_in_tab(tab.id, engine_for_paths(entries), inputs=entries)
+        return self.open(engine_for_paths(entries), inputs=entries, window=target)
 
     def open_from_clipboard(self) -> None:
         from PySide6.QtWidgets import QApplication
@@ -896,85 +1181,155 @@ class SessionShell(QObject):
         if candidates:
             self.open_paths(candidates)
 
+    def _reveal_tab(self, tab_id: str) -> SessionWindow | None:
+        tab = self.workspace.tab(tab_id)
+        if tab is None:
+            return None
+        window = self._window_with_tab(tab_id)
+        if window is None:
+            window = self.windows.get(tab.window) or self.main
+            if window is None:
+                return None
+            self.workspace.attach(tab_id, window.window_key)
+            self._ensure_attached(tab_id, window)
+        self.background.discard(tab_id)
+        window.select_tab(tab_id)
+        return window
+
     def reveal(self, session_id: str) -> None:
         """Bring a session forward from a chip, the drawer, or a forwarded path."""
         view = self.views.get(session_id)
-        if view is None:
+        tab = self.workspace.tab_for_session(session_id)
+        if view is None or tab is None:
             return
-        self.background.discard(session_id)
-        for window in self.windows.values():
-            if session_id in window.views:
-                window.show()
-                window.raise_()
-                window.activateWindow()
-                window._select(session_id)
-                return
-        target = self.main
-        self.workspace.attach(session_id, target.window_key)
-        target.add_view(session_id)
-        target.show()
-        target.raise_()
-        target._select(session_id)
-        self.refresh()
-
-    def detach(self, session_id: str, source: SessionWindow | None = None) -> SessionWindow | None:
-        view = self.views.get(session_id)
-        if view is None:
-            return None
-        source = source or self._window_with(session_id)
-        key = self.workspace.detach(session_id)
-        if source is not None and source.window_key == key:
-            return source
-        window = self._window_for(key)
-        if source is not None:
-            source.remove_view(session_id)
-        window.add_view(session_id)
+        window = self._reveal_tab(tab.id)
+        if window is None:
+            return
+        self.workspace.activate(tab.id, session_id)
+        window.select_tab(tab.id)
         window.show()
         window.raise_()
         window.activateWindow()
-        if source is not None and not source.views and source is not self.main:
+        self.refresh()
+
+    def reveal_tab(self, tab_id: str) -> None:
+        window = self._reveal_tab(tab_id)
+        if window is None:
+            return
+        window.show()
+        window.raise_()
+        window.activateWindow()
+        self.refresh()
+
+    def detach(self, session_id: str, source: SessionWindow | None = None) -> SessionWindow | None:
+        tab = self.workspace.tab_for_session(session_id)
+        return self.detach_tab(tab.id, source) if tab is not None else None
+
+    def detach_tab(self, tab_id: str,
+                   source: SessionWindow | None = None) -> SessionWindow | None:
+        """Move a whole tab, with every engine it holds, to its own window."""
+        tab = self.workspace.tab(tab_id)
+        if tab is None:
+            return None
+        source = source or self._window_with_tab(tab_id)
+        key = self.workspace.detach(tab_id)
+        if source is not None and source.window_key == key:
+            return source
+        page = source.take_page(tab_id) if source is not None else self.parked.pop(tab_id, None)
+        window = self._window_for(key)
+        if page is not None:
+            window.adopt(tab_id, page)
+        else:
+            window.add_tab(tab_id, activate=False)
+        window.select_tab(tab_id)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+        if source is not None and not source.tabs and source is not self.main:
             source.close()
+        self._ensure_window_tab(source)
         self.refresh()
         return window
 
-    def request_close(self, session_id: str, window: SessionWindow) -> None:
-        view = self.views.get(session_id)
-        if view is None:
+    def request_close_tab(self, tab_id: str,
+                          window: SessionWindow | None = None) -> None:
+        tab = self.workspace.tab(tab_id)
+        if tab is None:
             return
+        window = window or self._window_with_tab(tab_id)
         choice = CLOSE_CANCEL
-        if view.lane.busy:
+        if self._tab_busy(tab_id):
             answer = self._ask_close(1)
             if answer is None:
                 return
             choice = answer
-        self._close_view(session_id, window, choice)
+        self._close_tab(tab_id, window, choice)
 
-    def _close_view(self, session_id: str, window: SessionWindow | None, policy: str,
-                    keep_row: bool = False) -> None:
-        view = self.views.get(session_id)
-        if view is None:
+    def request_close(self, session_id: str, window: SessionWindow) -> None:
+        """Closing a session closes the tab that owns it (a tab is the unit)."""
+        tab = self.workspace.tab_for_session(session_id)
+        if tab is not None:
+            self.request_close_tab(tab.id, window)
+
+    def _stop_tab(self, tab_id: str, *, keep: bool) -> None:
+        tab = self.workspace.tab(tab_id)
+        if tab is None:
             return
-        if policy == CLOSE_BACKGROUND and view.lane.busy:
-            self.background.add(session_id)
+        for session_id in tab.sessions:
+            view = self.views.pop(session_id, None)
+            if view is None:
+                continue
+            view.stop()
+            self.hub.unregister(session_id)
+            if keep:
+                self.workspace.keep(session_id)
+        if keep:
+            self.workspace.save_tab(tab_id)
+
+    def _close_tab(self, tab_id: str, window: SessionWindow | None, policy: str) -> None:
+        tab = self.workspace.tab(tab_id)
+        if tab is None:
+            return
+        if policy == CLOSE_BACKGROUND and self._tab_busy(tab_id):
             if window is not None:
-                window.remove_view(session_id)
+                page = window.take_page(tab_id)
+                if page is not None:
+                    page.hide()
+                    page.setParent(None)
+                    self.parked[tab_id] = page
+            self.background.add(tab_id)
+            self._ensure_window_tab(window)
             self.refresh()
             return
-        view.stop()
-        self.hub.unregister(session_id)
-        self.background.discard(session_id)
+        self._stop_tab(tab_id, keep=False)
         if window is not None:
-            window.remove_view(session_id)
-        self.views.pop(session_id, None)
-        if keep_row:
-            self.workspace.keep(session_id)
-        else:
-            self.workspace.close(session_id)
+            window.delete_page(tab_id)
+        parked = self.parked.pop(tab_id, None)
+        if parked is not None:
+            parked.deleteLater()
+        self.workspace.close_tab(tab_id)
+        self.background.discard(tab_id)
+        self._ensure_window_tab(window)
         self.refresh()
 
+    def _ensure_window_tab(self, window: SessionWindow | None) -> None:
+        if window is None or window.window_key not in self.windows:
+            return
+        if window.tabs or window.window_key in self._closing_windows:
+            return
+        if window is self.main:
+            self.new_tab(window)
+        else:
+            window.close()
+
     def close_session(self, session_id: str, policy: str = CLOSE_CANCEL) -> None:
-        """Close without a dialog; used by menus and tests."""
-        self._close_view(session_id, self._window_with(session_id), policy)
+        """Close the tab that owns a session; used by menus and tests."""
+        tab = self.workspace.tab_for_session(session_id)
+        if tab is not None:
+            self._close_tab(tab.id, self._window_with_tab(tab.id) or self.parked_window(), policy)
+
+    def parked_window(self) -> SessionWindow | None:
+        return self.main
 
     # -- activity --------------------------------------------------------
     def refresh(self) -> None:
@@ -983,19 +1338,26 @@ class SessionShell(QObject):
         for window in list(self.windows.values()):
             window.refresh_tabs()
             window.activity.refresh(self.hub.snapshot())
-            if window.home.isVisible():
-                window.home.refresh()
+            for page in window.pages.values():
+                if page.home.isVisible():
+                    page.home.refresh()
 
     def activity(self) -> Activity:
         return self.hub.snapshot()
 
     # -- theme -----------------------------------------------------------
     def swap_pane(self, view: SessionView, old: SessionPane) -> None:
-        """Put a rebuilt pane where the old one was, if any window shows it."""
+        """Put a rebuilt pane where the old one was, if any."""
+        tab_id = view.state.tab
         for window in list(self.windows.values()):
-            if old in window.stage.findChildren(SessionPane):
-                window.replace_pane(view, old)
+            page = window.pages.get(tab_id)
+            if page is not None and old in page.session_pages.values():
+                page.replace_pane(view, old)
                 return
+        page = self.parked.get(tab_id)
+        if page is not None and old in page.session_pages.values():
+            page.replace_pane(view, old)
+            return
         old.deleteLater()
 
     def set_theme(self, name: str) -> None:
@@ -1013,15 +1375,24 @@ class SessionShell(QObject):
         self.set_theme("light" if self.theme.name == "dark" else "dark")
 
     # -- overlays --------------------------------------------------------
-    def window_with_session(self, session_id: str) -> SessionWindow | None:
-        return self._window_with(session_id)
-
     def _active_window(self, window: SessionWindow | None) -> SessionWindow | None:
-        return window or self._window_with(self.current_id()) or self.main
+        if window is not None:
+            return window
+        for candidate in self.windows.values():
+            if candidate.current_tab():
+                return candidate
+        return self.main
+
+    def current_tab_id(self) -> str:
+        for window in self.windows.values():
+            tab_id = window.current_tab()
+            if tab_id:
+                return tab_id
+        return ""
 
     def current_id(self) -> str:
         for window in self.windows.values():
-            session_id = window.current_id()
+            session_id = window.current_session()
             if session_id:
                 return session_id
         return ""
@@ -1031,24 +1402,31 @@ class SessionShell(QObject):
         if target is None:
             return
         actions = []
-        for session_id in target.views:
-            view = self.views.get(session_id)
-            if view is None:
+        for tab_id in target.tabs:
+            tab = self.workspace.tab(tab_id)
+            if tab is None:
                 continue
-            actions.append((
-                f"Switch to {view.state.label}",
-                f"{self.engine_name(view.state.engine_id)} · "
-                f"{len(view.state.inputs)} inputs",
-                lambda sid=session_id: self.reveal(sid),
-            ))
+            for session_id in tab.sessions:
+                view = self.views.get(session_id)
+                if view is None:
+                    continue
+                actions.append((
+                    f"Switch to {view.state.label}",
+                    f"{self.engine_name(view.state.engine_id)} · "
+                    f"{len(view.state.inputs)} inputs",
+                    lambda sid=session_id: self.reveal(sid),
+                ))
+        current_tab = target.current_tab()
         for engine_id in self.engine_order():
             actions.append((
-                f"New {self.engine_name(engine_id)} session",
-                "open a tab",
-                lambda engine=engine_id: self.open(engine, window=target),
+                f"Open {self.engine_name(engine_id)} in this tab",
+                "keep the tab's other engines",
+                lambda engine=engine_id, tab=current_tab:
+                self.open_in_tab(tab, engine) if tab else self.open(engine, window=target),
             ))
         actions.extend([
-            ("Show home", "overview", target.show_home),
+            ("New tab", "start on Home", lambda: self.new_tab(target)),
+            ("Show home", "this tab's start page", target.show_home),
             ("Open paths from clipboard", "intake", self.open_from_clipboard),
             ("Toggle theme", self.theme.name, self.toggle_theme),
             ("Engines & plugins", "manifests", lambda: self.show_engines(target)),
@@ -1063,13 +1441,14 @@ class SessionShell(QObject):
         body = text_sheet(
             self.theme,
             "Sessions keep their settings, inputs and selection across theme switches, "
-            "detach and restart. Jobs are per-tab: every tab runs its own queue with no "
-            "global cap.\n\n"
+            "detach and restart. Every tab holds its own engines: switching from Images "
+            "to Video leaves the Images draft and job running. Jobs are per session, "
+            "with no global cap.\n\n"
             "Ctrl+K  command palette\n"
             "Ctrl+T  new tab\n"
             "Ctrl+W  close tab\n"
             "Ctrl+Shift+D  detach tab to a window\n"
-            "Ctrl+H  home",
+            "Ctrl+H  tab home",
         )
         target.show_sheet(
             "Settings", "Appearance and shortcuts", body, "",

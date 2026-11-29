@@ -13,7 +13,7 @@ import uuid
 from .domain import path_key
 from .planning import validate_name
 
-SCHEMA = 23
+SCHEMA = 24
 ACTIVE = ("running", "verifying", "committing")
 INCOMPLETE = ("failed", "interrupted", "cancelled", "blocked")
 
@@ -142,9 +142,18 @@ class Store:
                 self.db.execute("""CREATE TABLE IF NOT EXISTS sessions (
                     id TEXT PRIMARY KEY, engine_id TEXT NOT NULL, title TEXT NOT NULL,
                     state TEXT NOT NULL DEFAULT '{}', window TEXT NOT NULL DEFAULT '',
-                    position INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL)""")
+                    position INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL,
+                    tab TEXT NOT NULL DEFAULT '')""")
+                self.db.execute("""CREATE TABLE IF NOT EXISTS tabs (
+                    id TEXT PRIMARY KEY, window TEXT NOT NULL DEFAULT '',
+                    position INTEGER NOT NULL DEFAULT 0,
+                    sessions TEXT NOT NULL DEFAULT '[]', active TEXT NOT NULL DEFAULT '',
+                    updated TEXT NOT NULL)""")
                 self.db.execute("""CREATE TABLE IF NOT EXISTS window_state (
                     key TEXT PRIMARY KEY, geometry TEXT NOT NULL)""")
+                session_columns = {row[1] for row in self.db.execute("PRAGMA table_info(sessions)")}
+                if "tab" not in session_columns:
+                    self.db.execute("ALTER TABLE sessions ADD COLUMN tab TEXT NOT NULL DEFAULT ''")
                 columns = {row[1] for row in self.db.execute("PRAGMA table_info(items)")}
                 if "stage" not in columns:
                     self.db.execute("ALTER TABLE items ADD COLUMN stage TEXT")
@@ -258,15 +267,39 @@ class Store:
     # Sessions keep view state only. Jobs reference a session id, so a closed or
     # detached tab never owns or blocks its history.
 
-    def save_session(self, session_id, engine_id, title, state="{}", window="", position=0):
+    def save_session(self, session_id, engine_id, title, state="{}", window="", position=0,
+                     tab=""):
         with self.db:
-            self.db.execute("""INSERT INTO sessions(id,engine_id,title,state,window,position,updated)
-                VALUES (?,?,?,?,?,?,?)
+            self.db.execute("""INSERT INTO sessions(id,engine_id,title,state,window,position,updated,tab)
+                VALUES (?,?,?,?,?,?,?,?)
                 ON CONFLICT(id) DO UPDATE SET engine_id=excluded.engine_id,title=excluded.title,
                     state=excluded.state,window=excluded.window,position=excluded.position,
-                    updated=excluded.updated""",
-                (session_id, engine_id, title, state, window, int(position), now()))
+                    updated=excluded.updated,tab=excluded.tab""",
+                (session_id, engine_id, title, state, window, int(position), now(), tab))
         return session_id
+
+    def save_tab(self, tab_id, window="", position=0, sessions=(), active=""):
+        """A tab groups sessions; its own row survives even when it is empty."""
+        with self.db:
+            self.db.execute("""INSERT INTO tabs(id,window,position,sessions,active,updated)
+                VALUES (?,?,?,?,?,?)
+                ON CONFLICT(id) DO UPDATE SET window=excluded.window,
+                    position=excluded.position,sessions=excluded.sessions,
+                    active=excluded.active,updated=excluded.updated""",
+                (tab_id, window, int(position), json.dumps(list(sessions)), active, now()))
+        return tab_id
+
+    def tabs(self):
+        return [dict(row) for row in self.db.execute(
+            "SELECT * FROM tabs ORDER BY position,id")]
+
+    def tab(self, tab_id):
+        row = self.db.execute("SELECT * FROM tabs WHERE id=?", (tab_id,)).fetchone()
+        return dict(row) if row else None
+
+    def delete_tab(self, tab_id):
+        with self.db:
+            self.db.execute("DELETE FROM tabs WHERE id=?", (tab_id,))
 
     def sessions(self):
         return [dict(row) for row in self.db.execute(

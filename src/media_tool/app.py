@@ -57,6 +57,10 @@ def run_v2(app, options):
         closed = True
         instance.close()
         views = list(shell.views.values()) if shell is not None else []
+        if shell is not None:
+            # Save drafts before the lanes are stopped: a quit from the system,
+            # a screenshot harness or Ctrl+Q must restore exactly what was open.
+            shell.workspace.save_all()
         for view in views:
             view.lane.stop()
         for view in views:
