@@ -433,7 +433,11 @@ class ImagesScreen(QWidget):
         self.files_chip.set_values(f"{len(paths)} files", readable_size(total))
         self.selected_chip.set_values(num=str(len(self._selected)))
         self.ready_label.setText(str(ready))
-        self.attention_label.setText(f"{issues} need attention" if issues else "all supported")
+        if not paths:
+            self.attention_label.setText("add images to begin")
+        else:
+            self.attention_label.setText(
+                f"{issues} need attention" if issues else "all supported")
         self.separator_label.setVisible(bool(issues))
         self.output_label.setText(self.settings.get("destination") or "Beside each source")
         self._update_summary()

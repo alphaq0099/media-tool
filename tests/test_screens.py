@@ -7,6 +7,8 @@ preview and the queued job share the same frozen specs.
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 import time
 from pathlib import Path
 
@@ -20,6 +22,7 @@ from media_tool.engines import default_registry
 from media_tool.jobs import Store
 from media_tool.screens.images import ImagesScreen
 from media_tool.screens.placeholder import PlaceholderScreen
+from media_tool.screens.video import VideoScreen
 
 
 def pump(predicate, timeout=8.0, step=0.01):
@@ -73,8 +76,49 @@ def shell(tmp_path, qapp):
 
 
 @pytest.fixture()
+def videos(tmp_path):
+    root = tmp_path / "videos"
+    root.mkdir()
+    paths = []
+    for name, size in (("trip.mp4", 2_900_000), ("drone.mkv", 2_400_000),
+                       ("lecture.mov", 1_500_000)):
+        path = root / name
+        path.write_bytes(b"\0" * min(size, 4096))
+        paths.append(str(path))
+    return paths
+
+
+@pytest.fixture(scope="module")
+def real_clip(tmp_path_factory):
+    """One tiny real clip for the preview → encode hand-off."""
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg is not installed")
+    target = tmp_path_factory.mktemp("video") / "clip.mp4"
+    result = subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-v", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=12",
+            "-t", "0.8", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            str(target),
+        ],
+        capture_output=True,
+        timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if result.returncode != 0:
+        pytest.skip("ffmpeg cannot create the fixture clip")
+    return str(target)
+
+
+@pytest.fixture()
 def opened(shell, images):
     view = shell.open("images", inputs=images)
+    return shell, view, view.pane.screen
+
+
+@pytest.fixture()
+def opened_video(shell, videos):
+    view = shell.open("video", inputs=videos)
     return shell, view, view.pane.screen
 
 
@@ -94,9 +138,132 @@ def test_images_screen_matches_the_session(opened):
 
 
 def test_other_engines_keep_the_interim_screen(shell):
-    view = shell.open("video")
+    view = shell.open("audio")
     assert isinstance(view.pane.screen, PlaceholderScreen)
-    assert "Video" in view.pane.screen.engine_name
+    assert "Audio" in view.pane.screen.engine_name
+
+
+def test_video_screen_matches_the_session(opened_video):
+    from media_tool.screens.base import readable_size
+
+    _shell, view, screen = opened_video
+    total = sum(Path(path).stat().st_size for path in view.state.inputs)
+    assert isinstance(screen, VideoScreen)
+    assert view.pane.screen is screen
+    assert len(screen.table._rows) == 3
+    assert screen.files_chip._num_label.text() == readable_size(total)
+    assert screen.selected_chip._num_label.text() == "3"
+    assert screen.ready_label.text() == "3"
+    assert "MP4 · H.264 · CRF 23" in screen.runbar._summary_labels[2][0].text()
+    assert screen.mode_chip._text_label.text() == "MP4 · H.264"
+    assert screen.runbar.primary.isEnabled()
+
+
+def test_video_container_and_codec_stay_compatible(opened_video):
+    _shell, view, screen = opened_video
+    screen.container_seg.set_index(2)  # WebM
+    assert view.state.settings["extension"] == "webm"
+    assert view.state.settings["video_codec"] == "vp9"
+    assert screen.codec_seg.current() == 2
+    # VP9 has no target-size mode.
+    assert screen.mode_seg._buttons[1].isEnabled() is False
+
+    screen.container_seg.set_index(1)  # MKV
+    assert view.state.settings["extension"] == "mkv"
+    assert screen.codec_seg.current() == 0  # H.264 is the safe default
+
+    screen.codec_seg.set_index(1)  # H.265
+    assert view.state.settings["video_codec"] == "hevc"
+    # H.265 has four quality levels; the slider snaps to the nearest one.
+    screen.quality_range.slider.setValue(24)
+    screen._codec_changed()
+    assert view.state.settings["video_crf"] == 23
+    screen.quality_select.select.setCurrentIndex(0)
+    assert view.state.settings["video_crf"] == 28
+    assert "MKV · H.265 · CRF 28" in screen.runbar._summary_labels[2][0].text()
+
+
+def test_video_remux_disables_reencoding_but_keeps_the_convert_draft(opened_video):
+    _shell, view, screen = opened_video
+    screen.resize_mode.select.setCurrentIndex(1)  # Fit within 1920×1080
+    screen.mode_seg.set_index(1)  # Target size
+    screen.action_seg.set_index(1)  # Remux
+    assert view.state.settings["video_action"] == "remux"
+    # The visible choices stay in the draft; only the engine copy is reduced.
+    assert view.state.settings["video_mode"] == "target_size"
+    assert view.state.settings["resize_mode"] == "dimensions"
+    engine = screen._engine_settings()
+    assert engine["video_mode"] == "quality"
+    assert engine["resize_mode"] == "none"
+    assert screen.mode_seg._buttons[0].isEnabled() is False
+    assert screen.speed.select.isEnabled() is False
+    assert screen.mode_crumb.text() == "Remux"
+    assert screen.mode_chip._text_label.text() == "MP4 · remux"
+    assert screen.runbar.primary.text() == "Start remux"
+    assert "remux, no re-encode" in screen.runbar._summary_labels[2][0].text()
+    assert not screen.fit_width.isVisibleTo(screen)
+
+    view.retheme(view.shell.theme)
+    rebuilt = view.pane.screen
+    assert rebuilt is not screen
+    assert rebuilt.action_seg.current() == 1
+    assert rebuilt.mode_seg.current() == 1
+    assert rebuilt.resize_mode.select.currentIndex() == 1
+    assert rebuilt.mode_seg.isEnabled() is False
+    assert rebuilt.speed.select.isEnabled() is False
+    assert not rebuilt.fit_width.isVisibleTo(rebuilt)
+
+    rebuilt.action_seg.set_index(0)  # Back to Convert
+    assert view.state.settings["video_action"] == "convert"
+    assert view.state.settings["video_mode"] == "target_size"
+    assert view.state.settings["resize_mode"] == "dimensions"
+    assert rebuilt.mode_seg.isEnabled() is True
+    assert rebuilt.target_size.isVisibleTo(rebuilt)
+    assert rebuilt.fit_width.isVisibleTo(rebuilt)
+
+
+def test_video_resize_audio_and_subtitle_drafts_persist(opened_video):
+    _shell, view, screen = opened_video
+    screen.resize_mode.select.setCurrentIndex(1)
+    screen.fit_width.edit.setText("1280")
+    screen.fit_height.edit.setText("720")
+    screen.audio_mode.select.setCurrentIndex(3)  # No audio
+    screen.subtitle_mode.select.setCurrentIndex(2)  # Choose tracks
+    screen.subtitle_tracks.edit.setText("1, 2")
+    screen.omissions.switch.setChecked(True)
+    screen.reuse.switch.setChecked(True)
+    screen._changed()
+    assert view.state.settings["resize_mode"] == "dimensions"
+    assert view.state.settings["resize_width"] == 1280
+    assert view.state.settings["video_audio_mode"] == "none"
+    assert view.state.settings["video_subtitle_mode"] == "custom"
+    assert view.state.settings["video_subtitle_tracks"] == "1, 2"
+    assert view.state.settings["video_allow_omissions"] is True
+    assert view.state.settings["video_reuse_analysis"] is True
+    assert screen.fit_width.isVisibleTo(screen)
+    assert not screen.scale.isVisibleTo(screen)
+
+    view.retheme(view.shell.theme)
+    rebuilt = view.pane.screen
+    assert rebuilt.resize_mode.select.currentIndex() == 1
+    assert rebuilt.fit_width.edit.text() == "1280"
+    assert rebuilt.audio_mode.select.currentIndex() == 3
+    assert rebuilt.subtitle_tracks.edit.text() == "1, 2"
+    assert rebuilt.omissions.switch.isChecked() is True
+
+
+def test_video_selection_and_removal_are_view_state_only(opened_video):
+    _shell, view, screen = opened_video
+    first, second, third = view.state.inputs
+    screen.toggle(first, False)
+    screen.toggle(second, False)
+    assert view.state.selected == (third,)
+    assert screen.selected_chip._num_label.text() == "1"
+    screen.remove(second)
+    assert second not in view.state.inputs
+    assert len(screen.table._rows) == 2
+    assert view.state.selected == (third,)
+    assert view.state.plan_summary == ""
 
 
 def test_quality_and_format_are_saved_in_the_session(opened):
@@ -163,6 +330,86 @@ def test_preview_fills_the_sheet_and_start_queues_the_frozen_plan(opened):
     outputs = {Path(item.target) for item in plan.items}
     assert all(path.exists() for path in outputs)
     assert not window.sheet.isVisible()
+
+
+def test_video_preview_fills_durations_and_start_queues_the_frozen_plan(
+        shell, real_clip):
+    view = shell.open("video", inputs=[real_clip])
+    screen = view.pane.screen
+    window = shell.window_with_session(view.state.id)
+    assert isinstance(screen, VideoScreen)
+    assert window is not None
+    window.show()
+
+    screen.preview()
+    assert pump(lambda: window.sheet.isVisible() and screen._plan is not None, timeout=60)
+    plan = screen._plan
+    assert len(plan.items) == 1
+    spec = plan.items[0].data["spec"]
+    assert spec["container"] == "mp4"
+    assert spec["codec"] == "h264"
+    assert screen._durations[str(Path(real_clip))] != "—"
+    assert len(screen.table._rows) == 1
+
+    screen.start()
+    assert pump(lambda: view.lane.status().done == 1, timeout=120)
+    jobs = shell.store.session_jobs(view.state.id)
+    assert jobs and jobs[0]["adapter"] == "video"
+    assert Path(plan.items[0].target).exists()
+    assert not window.sheet.isVisible()
+
+
+def test_video_target_size_plan_uses_the_selected_unit(shell, real_clip):
+    view = shell.open("video", inputs=[real_clip])
+    screen = view.pane.screen
+    window = shell.window_with_session(view.state.id)
+    assert window is not None
+    window.show()
+
+    screen.mode_seg.set_index(1)
+    screen.target_unit.set_index(1)  # MiB, not a decimal MB
+    screen.target_size.edit.setText("2")
+    screen._changed()
+    assert view.state.settings["video_mode"] == "target_size"
+    assert view.state.settings["video_target_unit"] == "MiB"
+    assert screen.runbar.primary.text() == "Start compress"
+
+    screen.preview()
+    assert pump(lambda: screen._plan is not None, timeout=60)
+    budget = screen._plan.items[0].data["spec"]["budget"]
+    assert budget["unit"] == "MiB"
+    assert float(budget["amount"]) == 2.0
+    assert budget["target_bytes"] == 2 * 1_048_576
+    view.close_sheet()
+
+
+def test_video_review_items_are_listed_and_do_not_hide_the_rest(opened_video):
+    from PySide6.QtWidgets import QLabel
+
+    from media_tool.core.contracts import Issue, Plan, PlanItem, Severity
+
+    _shell, view, screen = opened_video
+    window = view.shell.window_with_session(view.state.id)
+    assert window is not None
+    window.show()
+    review = view.state.inputs[0]
+    planned = view.state.inputs[1]
+    plan = Plan(
+        items=(PlanItem(source=Path(planned), target=Path(planned + ".out"),
+                        data={"spec": {"source": planned}}),),
+        issues=(Issue(f"{Path(review).name}: extra tracks", Severity.WARNING,
+                      Path(review), "review"),),
+        summary="1 planned · 1 review",
+        estimated_bytes=1000,
+    )
+    screen._show_plan(plan)
+    assert "1 output ·" in window.sheet.subtitle.text()
+    assert "1 needs review" in window.sheet.subtitle.text()
+    texts = [item.text() for item in window.sheet.findChildren(QLabel)]
+    assert any("Needs review" in text for text in texts)
+    assert any("extra tracks" in text for text in texts)
+    assert any("Allow omitted tracks" in text for text in texts)
+    view.close_sheet()
 
 
 def test_reset_restores_manifest_defaults(opened):
@@ -248,8 +495,10 @@ def test_reveal_from_home_shows_the_engine_page(shell, images):
 def test_ui_only_keys_never_reach_the_engine():
     from media_tool.screens.base import without_ui_keys
     from media_tool.screens.images import DEFAULTS
+    from media_tool.screens.video import DEFAULTS as VIDEO_DEFAULTS
 
-    settings = dict(DEFAULTS, _selection_known=True)
-    clean = without_ui_keys(settings)
-    assert "_selection_known" not in clean
-    assert set(clean) == set(DEFAULTS)
+    for defaults in (DEFAULTS, VIDEO_DEFAULTS):
+        settings = dict(defaults, _selection_known=True)
+        clean = without_ui_keys(settings)
+        assert "_selection_known" not in clean
+        assert set(clean) == set(defaults)

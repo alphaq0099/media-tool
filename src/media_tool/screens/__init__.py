@@ -14,6 +14,10 @@ def make_screen(view: Any):
         from .images import ImagesScreen
 
         return ImagesScreen(view)
+    if view.state.engine_id == "video":
+        from .video import VideoScreen
+
+        return VideoScreen(view)
     from .placeholder import PlaceholderScreen
 
     return PlaceholderScreen(view)

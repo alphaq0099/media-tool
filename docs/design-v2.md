@@ -504,7 +504,7 @@ Any timer that fires while idle is a defect.
 | M0.5 | Style lab: tokens + Images session in Qt + screenshot diff harness — **done**, see 7.5 |
 | M1 | `core/` contracts, `engines/registry.py`, wrap the seven built-in engines, contract tests — **done**, see 5.6 and `tests/test_builtin_adapters.py` |
 | M2 | AppContext, Session, JobLane, TabHost, detach, Activity, single-instance IPC, schema 23 — **done** (Python lane layer), see 9.1 |
-| M3 | New shell: titlebar, rail, Home, run bar, inspector, sheet, palette; Images screen — **in progress**, see 9.2 |
+| M3 | New shell: titlebar, rail, Home, run bar, inspector, sheet, palette; Images and Video screens — **in progress**, see 9.2 |
 | M4 | Engine manager, schema forms, script bridge, sample engines |
 | M5 | Live Archive watcher: safety, UI, journal, tray option |
 | M6 | Audio, Documents, Archives, Rename, Folders; accessibility; performance |
@@ -555,15 +555,17 @@ until M3 replaces its screens. `--v2` also honours `--theme light`, `--screensho
 
 ### 9.2 M3 engine screens (as built)
 
-M3 replaces the placeholder pane with real screens, engine by engine. The first increment covers
-Images plus the chrome every screen shares; other engines keep `PlaceholderScreen` until their
-layout lands, so the shell, lanes and persistence stay exercised by every tab.
+M3 replaces the placeholder pane with real screens, engine by engine. This increment covers
+Images and Video plus the chrome every screen shares; the other engines keep
+`PlaceholderScreen` until their layout lands, so the shell, lanes and persistence stay exercised
+by every tab.
 
 | Module | Responsibility |
 |---|---|
 | `screens/__init__.py` | `make_screen(view)`: one branch per engine, everything else falls back |
 | `screens/base.py` | `PlanTask` (one short-lived `QThread` per plan), core-input translation, header-only dimensions, decimal sizes |
 | `screens/images.py` | Head, drop zone, input table, inspector groups, run bar, plan sheet |
+| `screens/video.py` | Same shell for Video: container/codec/action, quality or size target, resize, tracks, FFmpeg plan sheet |
 | `screens/home.py` | A tab's start page: this tab's engines, live lane counts, engine cards, drop target |
 | `screens/placeholder.py` | Interim screen for engines that have no layout yet |
 | `screens/sheet.py` | In-window sheet (plan preview, engine list, messages) with a theme-aware scrim |
@@ -581,14 +583,33 @@ Rules the screens follow:
   re-selects the remainder. All/Images/Issues filters are view-only.
 - Images maps one-to-one onto its manifest: WebP/JPEG/PNG, quality, resize mode with fit/percent
   fields, EXIF and profile switches, destination, keep originals, unique-name conflict, reset.
+- Video maps one-to-one onto its manifest too: Convert/Remux, MP4/MKV/WebM, H.264/H.265/VP9,
+  Quality (CRF) or target size in MB/MiB, speed, resize, audio/subtitle track selection,
+  omitted-track consent, destination and conflict rules. Incompatible container/codec pairs are
+  disabled, VP9 cannot use a size target, H.265/VP9 quality is chosen from their four valid CRF
+  levels, and Remux disables everything that would re-encode without discarding the draft: the
+  stored session keeps target size and resize, while only the copy sent to the planner is reduced
+  to quality/keep-original. Durations fill in from the frozen plan and the size budget is fixed
+  at plan time, so the table never spawns a background probe. The `video_allow_omissions` setting
+  is now declared in the manifest, so a user who accepts an explicit Review can actually start
+  those plans instead of being stuck on the sheet. Target units are MB/MiB (decimal/binary),
+  matching the compression engine rather than the older manifest's unused MB/GB.
 - The inspector narrows 312→278 px below 940 px window width; the head goes 59→53 and the drop
-  zone 74→62 in the same step, matching the prototype's compact metric.
+  zone 74→62 in the same step, matching the prototype's compact metric. It scrolls when a form
+  is taller than the window (the prototype's `overflow:auto`), so Output is always reachable.
 - Chrome: title-bar search/detach/theme/settings, rail with a Home entry, `Ctrl+K` palette,
   `Ctrl+T/W/Shift+D/H`, and engine/settings sheets. Overlays are recreated with the theme.
 
 Verified by hand and in `tests/test_screens.py`: a two-image plan previews, starts, converts to
 WebP through the shared store, writes both targets and clears the tab badge; the same flow runs
-in light and dark, wide and narrow, and survives a theme switch with the draft intact.
+in light and dark, wide and narrow, and survives a theme switch with the draft intact. A real
+small clip previews through the Video planner, fills its duration, starts through the same lane,
+and lands as a verified MP4; container/codec coupling, remux, target size and track/resize drafts
+are covered separately.
+
+Probe shots in `artifacts/m3/`: `video-screen.png` (wide, dark), `video-screen-light.png`,
+`video-screen-narrow.png`, `video-plan.png` (frozen plan sheet), `video-remux.png` and
+`video-target.png`.
 
 ### 9.3 Tabs as workspaces (as built)
 
@@ -620,8 +641,8 @@ light/narrow Home.
 
 ## 10. Testing
 
-- Existing pytest suite must stay green at every milestone. Last M3 run: 1150 passed,
-  7 skipped (30:14 on Windows). M2 was 1128 passed.
+- Existing pytest suite must stay green at every milestone. Last M3 run: 1158 passed,
+  7 skipped (32:42 on Windows). M2 was 1128 passed.
 - New: registry contract tests (manifest, discovery, duplicates, broken entries, hash pin) —
   `tests/test_engine_registry.py`.
 - New: style-lab tests — shell geometry at 1440/1024, compact mode, non-blank render, theme
@@ -632,9 +653,11 @@ light/narrow Home.
   grouping, multi-engine tabs, duplicate engines in separate tabs, lanes running side by side,
   cancellation, real job through the shared store, activity counts, tab badge/dot,
   detach/close policy, single-instance forwarding).
-- New: screen tests — `tests/test_screens.py` (13: Images composition, draft persistence across
+- New: screen tests — `tests/test_screens.py` (21: Images composition, draft persistence across
   a pane rebuild, selection/removal, filters, preview→start→outputs end to end, reset defaults,
-  Home engine chooser, drop-on-Home routing, per-tab session list).
+  Home engine chooser, drop-on-Home routing, per-tab session list; Video composition, codec/
+  container coupling, remux, resize/track drafts, target-size units, the Review box, and a real
+  clip preview→start through the lane).
 - New: screenshot diff harness (`scripts/capture_design_lab.py`), run manually; the gate test
   runs automatically when the local prototype shots exist.
 - Manual: keyboard-only pass, 125/150/200 % DPI, light/dark, reduce motion.

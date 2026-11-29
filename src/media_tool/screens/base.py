@@ -22,6 +22,14 @@ IMAGE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".
 IMAGE_FILTER = (
     "Images (*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff);;All files (*)"
 )
+VIDEO_SUFFIXES = frozenset({
+    ".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".wmv", ".flv",
+    ".mpg", ".mpeg", ".ts", ".mts", ".m2ts", ".3gp", ".ogv",
+})
+VIDEO_FILTER = (
+    "Videos (*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.wmv *.flv *.mpg *.mpeg "
+    "*.ts *.mts *.m2ts *.3gp *.ogv);;All files (*)"
+)
 
 
 def readable_size(size: int) -> str:
@@ -49,6 +57,19 @@ def image_dimensions(path: Path) -> str:
             return f"{width} × {height}"
     except Exception:
         return "—"
+
+
+def format_duration(seconds: Any) -> str:
+    """Match the prototype's 18:42 / 52:07 labels."""
+    try:
+        total = int(round(float(seconds)))
+    except (TypeError, ValueError):
+        return "—"
+    if total <= 0:
+        return "—"
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
 
 
 def input_category(path: Path) -> str:

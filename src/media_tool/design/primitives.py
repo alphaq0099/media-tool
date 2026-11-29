@@ -284,14 +284,27 @@ class PrimaryRunButton(QAbstractButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setFont(font(12.5, 650))
-        metrics = QFontMetrics(self.font())
         key_font = font(10, 600, mono=True)
         key_metrics = QFontMetrics(key_font)
         self._key_width = max(18, key_metrics.horizontalAdvance(key) + 10)
+        self._fit()
+
+    def _fit(self) -> None:
+        metrics = QFontMetrics(self.font())
         self.setFixedSize(
-            13 + 14 + 7 + metrics.horizontalAdvance(text) + 8 + self._key_width + 12,
+            13 + 14 + 7 + metrics.horizontalAdvance(self._text) + 8 + self._key_width + 12,
             32,
         )
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        """Keep the painted label and the button width in step with the action."""
+        self._text = text
+        super().setText(text)
+        self._fit()
+        self.update()
+
+    def text(self) -> str:
+        return self._text
 
     def enterEvent(self, event) -> None:  # noqa: N802
         self._hover = True
@@ -448,6 +461,10 @@ class Segmented(QFrame):
     def set_index(self, position: int) -> None:
         self._buttons[position].setChecked(True)
         self._clicked(position)
+
+    def set_item_enabled(self, position: int, enabled: bool) -> None:
+        """Disable one choice without hiding it (e.g. VP9 cannot use a size target)."""
+        self._buttons[position].setEnabled(enabled)
 
 
 class Switch(QWidget):
