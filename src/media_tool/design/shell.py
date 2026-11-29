@@ -258,6 +258,7 @@ class TitleBar(QFrame):
     themeToggle = Signal()
     paletteRequested = Signal()
     detachRequested = Signal()
+    settingsRequested = Signal()
 
     def __init__(self, theme: Theme):
         super().__init__()
@@ -282,20 +283,34 @@ class TitleBar(QFrame):
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(2)
-        search = IconButton(theme, "search", tooltip="Command palette — Ctrl+K")
-        search.clicked.connect(self.paletteRequested)
-        detach = IconButton(theme, "detach", tooltip="Detach current tab to a window")
-        detach.clicked.connect(self.detachRequested)
-        theme_button = IconButton(
+        self.search_button = IconButton(theme, "search", tooltip="Command palette — Ctrl+K")
+        self.search_button.clicked.connect(self.paletteRequested)
+        self.detach_button = IconButton(theme, "detach",
+                                        tooltip="Detach current tab to a window")
+        self.detach_button.clicked.connect(self.detachRequested)
+        self.theme_button = IconButton(
             theme,
             "sun" if theme.name == "dark" else "moon",
             tooltip="Toggle theme",
         )
-        theme_button.clicked.connect(self.themeToggle)
-        settings = IconButton(theme, "settings", tooltip="Settings")
-        for button in (search, detach, theme_button, settings):
+        self.theme_button.clicked.connect(self.themeToggle)
+        self.settings_button = IconButton(theme, "settings", tooltip="Settings")
+        self.settings_button.clicked.connect(self.settingsRequested)
+        for button in (self.search_button, self.detach_button,
+                       self.theme_button, self.settings_button):
             actions.addWidget(button)
         row.addLayout(actions)
+
+    def set_theme(self, theme: Theme) -> None:
+        """Re-tint the icons in place; the frame itself follows the stylesheet."""
+        self.theme = theme
+        self.search_button.setIcon(icons.icon("search", theme.text_2, 16))
+        self.detach_button.setIcon(icons.icon("detach", theme.text_2, 16))
+        self.theme_button.setIcon(icons.icon(
+            "sun" if theme.name == "dark" else "moon", theme.text_2, 16))
+        self.settings_button.setIcon(icons.icon("settings", theme.text_2, 16))
+        self.tabs.theme = theme
+        self.tabs.update()
 
 
 # --------------------------------------------------------------------------- rail
@@ -340,10 +355,23 @@ class RailButton(QAbstractButton):
         painter.end()
 
 
+DEFAULT_RAIL = (
+    ("home", "grid", "Home"),
+    ("images", "image", "Images"),
+    ("video", "film", "Video"),
+    ("audio", "sliders", "Audio"),
+    ("documents", "folder", "Documents"),
+    ("archives", "archive", "Archives"),
+)
+
+
 class Rail(QFrame):
     selected = Signal(str)
+    enginesRequested = Signal()
+    settingsRequested = Signal()
 
-    def __init__(self, theme: Theme):
+    def __init__(self, theme: Theme, entries: Sequence[tuple[str, str, str]] | None = None,
+                 active: str = "images"):
         super().__init__()
         self.theme = theme
         self.setObjectName("Rail")
@@ -355,16 +383,8 @@ class Rail(QFrame):
 
         self._buttons: list[RailButton] = []
         self._by_key: dict[str, RailButton] = {}
-        entries = [
-            ("home", "grid", "Home", False),
-            ("images", "image", "Images", True),
-            ("video", "film", "Video", False),
-            ("audio", "sliders", "Audio", False),
-            ("documents", "folder", "Documents", False),
-            ("archive", "archive", "Archives", False),
-        ]
-        for key, icon, tooltip, active in entries:
-            button = RailButton(theme, icon, tooltip, active)
+        for key, icon, tooltip in (entries or DEFAULT_RAIL):
+            button = RailButton(theme, icon, tooltip, key == active)
             button.clicked.connect(lambda _=False, value=key: self._select(value))
             column.addWidget(button, 0, Qt.AlignmentFlag.AlignHCenter)
             self._buttons.append(button)
@@ -377,17 +397,22 @@ class Rail(QFrame):
         column.addSpacing(2)
 
         engines = RailButton(theme, "bolt", "Engines & plugins")
+        engines.clicked.connect(self.enginesRequested)
         column.addWidget(engines, 0, Qt.AlignmentFlag.AlignHCenter)
         column.addStretch(1)
         settings = RailButton(theme, "settings", "Settings")
+        settings.clicked.connect(self.settingsRequested)
         column.addWidget(settings, 0, Qt.AlignmentFlag.AlignHCenter)
 
     def _select(self, key: str) -> None:
+        self.set_active(key)
+        self.selected.emit(key)
+
+    def set_active(self, key: str) -> None:
         for button in self._buttons:
             button.set_active(False)
         if key in self._by_key:
             self._by_key[key].set_active(True)
-        self.selected.emit(key)
         self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802
@@ -431,7 +456,8 @@ class DropZone(QFrame):
         text.setContentsMargins(0, 0, 0, 0)
         text.setSpacing(2)
         text.addWidget(label(title, size=13, weight=600, name="DzTitle", color=theme.text))
-        text.addWidget(label(subtitle, size=11.5, name="DzSub", color=theme.text_3))
+        self._subtitle = label(subtitle, size=11.5, name="DzSub", color=theme.text_3)
+        text.addWidget(self._subtitle)
         row.addLayout(text)
         row.addStretch(1)
 
@@ -452,6 +478,9 @@ class DropZone(QFrame):
         glyph = 18 if compact else 20
         self._icon.setPixmap(icons.pixmap("upload", self.theme.accent, glyph))
         self._icon.setFixedSize(glyph, glyph)
+
+    def set_subtitle(self, text: str) -> None:
+        self._subtitle.setText(text)
 
     def enterEvent(self, event) -> None:  # noqa: N802
         self._hover = True
@@ -492,6 +521,8 @@ def icons_pixmap_label(theme: Theme, name: str, size: int, color: str) -> QLabel
 
 # --------------------------------------------------------------------------- table
 class FileRow(QWidget):
+    toggled = Signal(bool)
+
     def __init__(
         self,
         theme: Theme,
@@ -503,6 +534,7 @@ class FileRow(QWidget):
         selected: bool = False,
         note: str = "",
         on_remove: Callable[[], None] | None = None,
+        on_toggle: Callable[[bool], None] | None = None,
     ):
         super().__init__()
         self.setObjectName("FileRow")
@@ -510,6 +542,8 @@ class FileRow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.setFixedHeight(SIZES["row"])
+        self._selected = bool(selected)
+        self._on_toggle = on_toggle
         grid = QGridLayout(self)
         grid.setContentsMargins(12, 0, 12, 0)
         grid.setSpacing(10)
@@ -519,8 +553,9 @@ class FileRow(QWidget):
         grid.setColumnMinimumWidth(4, 26)
         grid.setColumnStretch(1, 1)
 
-        check = CheckBox(theme, selected)
-        grid.addWidget(check, 0, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.check = CheckBox(theme, selected)
+        grid.addWidget(self.check, 0, 0,
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 
         identity = QHBoxLayout()
         identity.setContentsMargins(0, 0, 0, 0)
@@ -562,6 +597,20 @@ class FileRow(QWidget):
             self._remove.clicked.connect(on_remove)
         grid.addWidget(self._remove, 0, 4, Qt.AlignmentFlag.AlignCenter)
 
+    def set_selected(self, selected: bool) -> None:
+        self._selected = bool(selected)
+        self.setProperty("selected", self._selected)
+        self.check.setChecked(self._selected)
+        repolish(self)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if (event.button() == Qt.MouseButton.LeftButton
+                and event.position().x() <= 40):
+            self.set_selected(not self._selected)
+            if self._on_toggle is not None:
+                self._on_toggle(self._selected)
+            self.toggled.emit(self._selected)
+
     def enterEvent(self, event) -> None:  # noqa: N802
         self._remove.setVisible(True)
 
@@ -573,6 +622,8 @@ class FileTable(QFrame):
     def __init__(self, theme: Theme, columns: Sequence[str], rows: Sequence[dict]):
         super().__init__()
         self.theme = theme
+        self.columns = tuple(columns)
+        self._rows: list[FileRow] = []
         self.setObjectName("TableCard")
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
@@ -617,14 +668,28 @@ class FileTable(QFrame):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         body = QWidget()
         body.setObjectName("TableBody")
-        body_column = QVBoxLayout(body)
-        body_column.setContentsMargins(0, 0, 0, 0)
-        body_column.setSpacing(0)
-        for row in rows:
-            body_column.addWidget(FileRow(theme, **row))
-        body_column.addStretch(1)
+        self.body_column = QVBoxLayout(body)
+        self.body_column.setContentsMargins(0, 0, 0, 0)
+        self.body_column.setSpacing(0)
+        self.body_column.addStretch(1)
         scroll.setWidget(body)
+        self.scroll = scroll
         column.addWidget(scroll, 1)
+        self.set_rows(rows)
+
+    def set_rows(self, rows: Sequence[dict]) -> None:
+        """Replace every row, keeping the scroll area and its stretch spacer."""
+        for row_widget in self._rows:
+            row_widget.hide()
+            row_widget.setParent(None)
+            row_widget.deleteLater()
+        self._rows = []
+        position = 0
+        for row in rows:
+            widget = FileRow(self.theme, **row)
+            self.body_column.insertWidget(position, widget)
+            position += 1
+            self._rows.append(widget)
 
 
 # --------------------------------------------------------------------------- inspector
@@ -721,7 +786,9 @@ class Inspector(QFrame):
             label("SETTINGS", size=11, weight=700, name="SectionLabel", color=theme.text_3, spacing=0.6)
         )
         head.addStretch(1)
-        head.addWidget(IconButton(theme, "refresh", size=14, box=26, tooltip="Reset to defaults"))
+        self.reset_button = IconButton(
+            theme, "refresh", size=14, box=26, tooltip="Reset to defaults")
+        head.addWidget(self.reset_button)
         self.column.addLayout(head)
         self.column.addSpacing(2)
 
@@ -755,6 +822,7 @@ class RunBar(QFrame):
         summary: Sequence[tuple[str, str]],
         estimate: str,
         primary: str,
+        secondary: str | None = "Save preset",
     ):
         super().__init__()
         self.theme = theme
@@ -767,22 +835,35 @@ class RunBar(QFrame):
         summary_row = QHBoxLayout()
         summary_row.setContentsMargins(0, 0, 0, 0)
         summary_row.setSpacing(9)
+        self._summary_labels: list[tuple[QLabel, str]] = []
         for text, role in summary:
             name = "RunSep" if role == "sep" else ("RunStrong" if role == "strong" else "RunSummary")
             colour = theme.text_3 if role == "sep" else (theme.text if role == "strong" else theme.text_2)
-            summary_row.addWidget(label(text, size=12, weight=600 if role == "strong" else 400,
-                                        name=name, color=colour))
-        summary_row.addWidget(label(estimate, size=11, mono=True, name="RunEst", color=theme.text_3))
+            widget = label(text, size=12, weight=600 if role == "strong" else 400,
+                           name=name, color=colour)
+            summary_row.addWidget(widget)
+            self._summary_labels.append((widget, role))
+        self.estimate_label = label(estimate, size=11, mono=True, name="RunEst", color=theme.text_3)
+        summary_row.addWidget(self.estimate_label)
         row.addLayout(summary_row)
         row.addStretch(1)
 
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(8)
-        actions.addWidget(Button(theme, "Save preset", variant="ghost"))
+        self.secondary = None
+        if secondary:
+            self.secondary = Button(theme, secondary, variant="ghost")
+            actions.addWidget(self.secondary)
         self.primary = PrimaryRunButton(theme, primary)
         actions.addWidget(self.primary)
         row.addLayout(actions)
+
+    def set_summary(self, summary: Sequence[tuple[str, str]], estimate: str = "") -> None:
+        """Update the live sentence without rebuilding the bar (keeps focus)."""
+        for (widget, _role), (text, _new_role) in zip(self._summary_labels, summary):
+            widget.setText(text)
+        self.estimate_label.setText(estimate)
 
 
 # --------------------------------------------------------------------------- activity

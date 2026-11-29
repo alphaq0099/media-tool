@@ -1,0 +1,135 @@
+"""Helpers shared by the real engine screens.
+
+A screen owns its widgets and settings draft; the session view owns identity,
+persistence and the lane. Planning is the only slow part of building a preview,
+so it runs on a short-lived thread and reports back through Qt signals. Nothing
+here polls: a worker exists only for the duration of one plan.
+"""
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterable, Mapping, Sequence
+
+from PySide6.QtCore import QThread, Signal
+
+from ..core.contracts import FileRecord
+from ..domain import category
+
+
+IMAGE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"})
+IMAGE_FILTER = (
+    "Images (*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff);;All files (*)"
+)
+
+
+def readable_size(size: int) -> str:
+    """Decimal units, matching the prototype's 4.2 MB rather than 4.0 MiB."""
+    value = float(max(0, int(size or 0)))
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1000 or unit == "TB":
+            if unit == "B":
+                return f"{value:,.0f} B"
+            return f"{value:,.1f} {unit}" if value < 100 else f"{value:,.0f} {unit}"
+        value /= 1000
+    return f"{value:,.0f} TB"
+
+
+def image_dimensions(path: Path) -> str:
+    """Read only the image header. Returns an em dash when unavailable."""
+    try:
+        from PIL import Image
+
+        with Image.open(path) as image:
+            width, height = image.size
+            orientation = image.getexif().get(274, 1)
+            if orientation in (5, 6, 7, 8):
+                width, height = height, width
+            return f"{width} × {height}"
+    except Exception:
+        return "—"
+
+
+def input_category(path: Path) -> str:
+    suffix = path.suffix.casefold()
+    if suffix in IMAGE_SUFFIXES:
+        return "Image"
+    return category(path)
+
+
+def core_records(paths: Iterable[str]) -> tuple[FileRecord, ...]:
+    """Translate session paths into the engine's read-only input contract."""
+    records: list[FileRecord] = []
+    for raw in paths:
+        path = Path(raw)
+        size = 0
+        try:
+            size = path.stat().st_size
+        except OSError:
+            pass
+        records.append(FileRecord(path=path, size=size, media_type=category(path)))
+    return tuple(records)
+
+
+def without_ui_keys(settings: Mapping[str, Any]) -> dict[str, Any]:
+    """Drop view-only keys (leading underscore) before an engine sees them."""
+    return {name: value for name, value in settings.items() if not name.startswith("_")}
+
+
+@dataclass
+class PlanContext:
+    """The read-only slice of the host an engine needs while planning."""
+
+    temp_dir: Path
+    stop: threading.Event
+
+    def cancelled(self) -> bool:
+        return self.stop.is_set()
+
+    def log(self, level: str, message: str) -> None:  # pragma: no cover - diagnostics only
+        return None
+
+
+class PlanTask(QThread):
+    """Plan one session off the GUI thread; cancelled between inputs."""
+
+    planned = Signal(object)
+    failed = Signal(str)
+    finishedTask = Signal(object)
+
+    def __init__(self, owner: Any, engine: Any, paths: Sequence[str],
+                 settings: Mapping[str, Any], temp_dir: str | Path):
+        super().__init__()
+        self.owner = owner
+        self.engine = engine
+        self.paths = tuple(paths)
+        self.settings = dict(settings)
+        self.temp_dir = Path(temp_dir)
+        self._stop = threading.Event()
+
+    def cancel(self) -> None:
+        self._stop.set()
+        self.requestInterruption()
+
+    def run(self) -> None:  # noqa: N802 - Qt override
+        try:
+            if self._stop.is_set():
+                return
+            plan = self.engine.plan(
+                core_records(self.paths),
+                self.settings,
+                PlanContext(self.temp_dir, self._stop),
+            )
+        except Exception as error:
+            if not self._stop.is_set():
+                self.failed.emit(str(error) or type(error).__name__)
+        else:
+            if not self._stop.is_set():
+                self.planned.emit(plan)
+        finally:
+            self.finishedTask.emit(self)
+
+
+def target_name(path: Path, extension: str) -> str:
+    return f"{path.stem}.{extension}"

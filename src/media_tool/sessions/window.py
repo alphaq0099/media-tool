@@ -15,9 +15,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Iterable
 
-from PySide6.QtCore import QByteArray, QObject, Qt, Signal
-from PySide6.QtGui import QFontMetrics
+from PySide6.QtCore import QByteArray, QObject, Qt, QThread, Signal
+from PySide6.QtGui import QFontMetrics, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -33,9 +34,14 @@ from ..design import icons
 from ..design.fonts import ensure_fonts, font
 from ..design.primitives import Button, Dot, IconButton, LiveChip, Mark, label
 from ..design.qss import build_qss
-from ..design.shell import Tab, TabStrip
+from ..design.shell import Rail, Tab, TabStrip, TitleBar
 from ..design.tokens import SIZES, THEMES, Theme
+from ..engines import EngineLoader
 from ..jobs import Store
+from ..screens import make_screen
+from ..screens.palette import PaletteOverlay
+from ..screens.sheet import SheetOverlay, text_sheet
+from ..services import ScanWorker
 from .hub import Activity, ActivityHub
 from .lane import JobLane, LaneEvent
 from .state import SessionState
@@ -78,101 +84,48 @@ class LaneBridge(QObject):
 
 
 class SessionPane(QWidget):
-    """Placeholder screen for one session; M3 replaces the body per engine."""
+    """One engine screen inside a tab, rebuilt on theme and reset."""
 
-    simulate = Signal()
-
-    def __init__(self, theme: Theme, session: SessionState, engine_name: str):
+    def __init__(self, view: "SessionView"):
         super().__init__()
-        self.theme = theme
-        self.session = session
-        self.engine_name = engine_name
-        self._build()
-
-    def _build(self) -> None:
+        self.view = view
+        self.theme = view.shell.theme
+        self.session = view.state
         self.setObjectName("SessionPane")
         column = QVBoxLayout(self)
-        column.setContentsMargins(28, 24, 28, 24)
+        column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(0)
+        self.screen = make_screen(view)
+        column.addWidget(self.screen)
+        view.changed.connect(self.refresh)
 
-        head = QHBoxLayout()
-        head.setContentsMargins(0, 0, 0, 0)
-        head.setSpacing(12)
-        icon = QLabel()
-        icon.setFixedSize(28, 28)
-        icon.setPixmap(icons.pixmap(engine_icon(self.session.engine_id), self.theme.accent, 24))
-        icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        head.addWidget(icon, 0, Qt.AlignmentFlag.AlignTop)
+    def refresh(self) -> None:
+        self.session = self.view.state
+        if hasattr(self.screen, "refresh"):
+            self.screen.refresh()
 
-        titles = QVBoxLayout()
-        titles.setContentsMargins(0, 0, 0, 0)
-        titles.setSpacing(3)
-        titles.addWidget(label(self.session.label, size=17, weight=650, color=self.theme.text))
-        titles.addWidget(label(engine_blurb(self.session.engine_id), size=12,
-                               color=self.theme.text_3))
-        head.addLayout(titles, 1)
-        column.addLayout(head)
-        column.addSpacing(22)
-
-        panel = QFrame()
-        panel.setObjectName("SessionCard")
-        rows = QVBoxLayout(panel)
-        rows.setContentsMargins(16, 14, 16, 14)
-        rows.setSpacing(9)
-        for title, value in (
-            ("Engine", f"{self.engine_name} · {self.session.engine_id}"),
-            ("Inputs", _inputs_text(self.session)),
-            ("Draft", _draft_text(self.session)),
-        ):
-            row = QHBoxLayout()
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(12)
-            key = label(title, size=11.5, weight=600, color=self.theme.text_3)
-            key.setFixedWidth(70)
-            row.addWidget(key)
-            row.addWidget(label(value, size=12, color=self.theme.text_2), 1)
-            rows.addLayout(row)
-        column.addWidget(panel)
-        column.addSpacing(18)
-
-        note = label(
-            f"The full {self.engine_name} screen arrives in M3. This tab already has its "
-            "own job lane, so work queued here runs beside every other tab.",
-            size=12, color=self.theme.text_3,
-        )
-        note.setWordWrap(True)
-        column.addWidget(note)
-        column.addSpacing(14)
-        actions = QHBoxLayout()
-        actions.setContentsMargins(0, 0, 0, 0)
-        actions.setSpacing(8)
-        button = Button(self.theme, "Simulate a 2 s job", variant="ghost", small=True)
-        button.setToolTip("Queues a disposable sample job. No files are read or written.")
-        button.clicked.connect(self.simulate)
-        actions.addWidget(button)
-        actions.addStretch(1)
-        column.addLayout(actions)
-        column.addStretch(1)
+    def apply_responsive(self, compact: bool, inspector_width: int) -> None:
+        if hasattr(self.screen, "set_compact"):
+            self.screen.set_compact(compact)
+        inspector = getattr(self.screen, "inspector", None)
+        if inspector is not None:
+            inspector.setFixedWidth(inspector_width)
 
 
-def _inputs_text(session: SessionState) -> str:
-    if not session.inputs:
-        return "No inputs yet"
-    if len(session.inputs) == 1:
-        return Path(session.inputs[0]).name
-    first = Path(session.inputs[0]).name
-    return f"{len(session.inputs)} paths · {first} +{len(session.inputs) - 1}"
-
-
-def _draft_text(session: SessionState) -> str:
-    if not session.settings:
-        return "Defaults"
-    pairs = ", ".join(f"{key}={value}" for key, value in list(session.settings.items())[:3])
-    return pairs[:90]
+ACCEPTS = {
+    "images": frozenset({"Image"}),
+    "video": frozenset({"Video"}),
+    "audio": frozenset({"Audio", "Video"}),
+    "documents": frozenset({"Document"}),
+    "archives": frozenset({"Archive"}),
+    "folders": frozenset({"Folder"}),
+}
 
 
 class SessionView(QObject):
     """One open session: its pane, its lane and its Qt bridge."""
+
+    changed = Signal()
 
     def __init__(self, shell: "SessionShell", state: SessionState):
         super().__init__(shell)
@@ -184,12 +137,12 @@ class SessionView(QObject):
         self.bridge.event.connect(self._apply)
         shell.hub.register(self.lane, state.label, engine_icon(state.engine_id))
         self.status = ""
+        self._tasks: set[QThread] = set()
+        self._scans: set[ScanWorker] = set()
+        self.scan_messages: list[str] = []
 
     def _make_pane(self) -> SessionPane:
-        pane = SessionPane(self.shell.theme, self.state,
-                           self.shell.engine_name(self.state.engine_id))
-        pane.simulate.connect(self.simulate)
-        return pane
+        return SessionPane(self)
 
     def _post(self, event: LaneEvent) -> None:
         self.bridge.event.emit(event)
@@ -208,16 +161,122 @@ class SessionView(QObject):
         self.pane = self._make_pane()
         self.shell.swap_pane(self, old)
 
+    def rebuild_pane(self) -> None:
+        self.retheme(self.shell.theme)
+
+    # -- state -----------------------------------------------------------
+    def remember(self, **changes) -> None:
+        self.state = self.shell.workspace.update(
+            self.state.id, save=False, **changes)
+        self.changed.emit()
+
+    def persist(self) -> None:
+        self.shell.workspace.save(self.state.id)
+
+    def add_inputs(self, paths: Iterable[str], *, persist: bool = False) -> None:
+        merged = list(self.state.inputs)
+        seen = set(merged)
+        for raw in paths:
+            text = str(raw)
+            if text and text not in seen:
+                seen.add(text)
+                merged.append(text)
+        if len(merged) == len(self.state.inputs):
+            return
+        self.remember(inputs=tuple(merged))
+        if persist:
+            self.persist()
+
+    def remove_inputs(self, paths: Iterable[str], **changes) -> None:
+        dropped = {str(path) for path in paths}
+        kept = tuple(path for path in self.state.inputs if path not in dropped)
+        self.remember(inputs=kept, **changes)
+
+    def add_paths(self, paths: Iterable[str]) -> None:
+        files: list[str] = []
+        folders: list[str] = []
+        for raw in paths:
+            path = Path(str(raw))
+            if path.is_dir():
+                folders.append(str(path))
+            elif path.is_file():
+                files.append(str(path))
+        if files:
+            self.add_inputs(files, persist=True)
+        if folders:
+            self._scan(folders)
+
+    def _accepts(self, record) -> bool:
+        allowed = ACCEPTS.get(self.state.engine_id)
+        return allowed is None or record.kind in allowed
+
+    def _scan(self, folders: Iterable[str]) -> None:
+        worker = ScanWorker(tuple(folders), recursive=True)
+        self._scans.add(worker)
+        worker.records.connect(self._scanned)
+        worker.summary.connect(self._scan_summary)
+        worker.issue.connect(self.scan_messages.append)
+        worker.finished.connect(lambda task=worker: self._scan_finished(task))
+        worker.start()
+
+    def _scanned(self, records) -> None:
+        self.add_inputs([record.path for record in records if self._accepts(record)])
+
+    def _scan_summary(self, count: int, cancelled: bool) -> None:
+        self.persist()
+
+    def _scan_finished(self, worker: ScanWorker) -> None:
+        self._scans.discard(worker)
+        worker.deleteLater()
+
+    # -- jobs ------------------------------------------------------------
+    def start_job(self, title: str, adapter: str, specs) -> str:
+        job_id = self.shell.store.enqueue(
+            title, adapter, specs, session_id=self.state.id)
+        self.lane.submit(job_id, title)
+        self.persist()
+        return job_id
+
     def simulate(self) -> None:
-        store = self.shell.store
-        with store.db:
-            job_id = store.enqueue("Simulate 2 s job", "sample",
-                                   [{"name": self.state.label, "seconds": 2}],
-                                   session_id=self.state.id)
-        self.lane.submit(job_id, "Simulate 2 s job")
+        self.start_job("Simulate 2 s job", "sample",
+                       [{"name": self.state.label, "seconds": 2}])
+
+    def track(self, task: QThread) -> None:
+        self._tasks.add(task)
+        task.finished.connect(lambda task=task: self._forget(task))
+
+    def _forget(self, task: QThread) -> None:
+        self._tasks.discard(task)
+        task.deleteLater()
+
+    def show_sheet(self, title: str, subtitle: str, content: QWidget,
+                   note: str = "", actions=()) -> None:
+        window = self.shell.window_with_session(self.state.id)
+        if window is not None:
+            window.show_sheet(title, subtitle, content, note, actions)
+
+    def close_sheet(self) -> None:
+        window = self.shell.window_with_session(self.state.id)
+        if window is not None:
+            window.sheet.close_sheet()
+
+    def notify(self, title: str, message: str) -> None:
+        self.show_sheet(title, "", text_sheet(self.shell.theme, message), "",
+                        [("Close", self.close_sheet, False)])
 
     def stop(self) -> None:
         self.lane.stop()
+        for task in list(self._tasks):
+            task.cancel()
+        for worker in list(self._scans):
+            worker.requestInterruption()
+        for task in list(self._tasks):
+            task.wait(3000)
+        for worker in list(self._scans):
+            worker.wait(3000)
+            worker.deleteLater()
+        self._scans.clear()
+        self._tasks.clear()
 
 
 class ActivityStrip(QFrame):
@@ -413,34 +472,41 @@ class SessionWindow(QMainWindow):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        top = QWidget()
-        top.setObjectName("WindowTabs")
-        top.setFixedHeight(48)
-        row = QHBoxLayout(top)
-        row.setContentsMargins(12, 0, 10, 0)
-        row.setSpacing(10)
-        self.mark = Mark(self.theme)
-        row.addWidget(self.mark)
-        self.tabs = TabStrip(self.theme)
+        self.titlebar = TitleBar(self.theme)
+        self.tabs = self.titlebar.tabs
         self.tabs.tabSelected.connect(self._select)
         self.tabs.tabClosed.connect(lambda tab_id: self.shell.request_close(tab_id, self))
         self.tabs.addRequested.connect(self._add_menu)
-        row.addWidget(self.tabs, 1)
-        self.detach_button = IconButton(self.theme, "detach",
-                                        tooltip="Detach current tab to a window")
-        self.detach_button.clicked.connect(self._detach_current)
-        row.addWidget(self.detach_button)
-        self.theme_button = IconButton(
-            self.theme, "sun" if self.theme.name == "dark" else "moon",
-            tooltip="Toggle theme")
-        self.theme_button.clicked.connect(lambda: self.shell.set_theme(
-            "light" if self.theme.name == "dark" else "dark"))
-        row.addWidget(self.theme_button)
-        root.addWidget(top)
+        self.titlebar.paletteRequested.connect(lambda: self.shell.show_palette(self))
+        self.titlebar.detachRequested.connect(self._detach_current)
+        self.titlebar.themeToggle.connect(self.shell.toggle_theme)
+        self.titlebar.settingsRequested.connect(lambda: self.shell.show_settings(self))
+        root.addWidget(self.titlebar)
 
+        workspace = QWidget()
+        workspace.setObjectName("Workspace")
+        workspace_row = QHBoxLayout(workspace)
+        workspace_row.setContentsMargins(0, 0, 0, 0)
+        workspace_row.setSpacing(0)
+        entries = [("home", "grid", "Home")] + [
+            (engine_id, engine_icon(engine_id), self.shell.engine_name(engine_id))
+            for engine_id in self.shell.engine_order()
+        ]
+        self.rail = Rail(self.theme, entries, active="home")
+        self.rail.selected.connect(self._rail_selected)
+        self.rail.enginesRequested.connect(lambda: self.shell.show_engines(self))
+        self.rail.settingsRequested.connect(lambda: self.shell.show_settings(self))
+        workspace_row.addWidget(self.rail)
+
+        self.content = QStackedWidget()
+        self.content.setObjectName("Stage")
+        self.home = self._make_home()
+        self.content.addWidget(self.home)
         self.stage = QStackedWidget()
         self.stage.setObjectName("Stage")
-        root.addWidget(self.stage, 1)
+        self.content.addWidget(self.stage)
+        workspace_row.addWidget(self.content, 1)
+        root.addWidget(workspace, 1)
 
         self.activity = ActivityStrip(self.theme)
         self.activity.sessionActivated.connect(self.shell.reveal)
@@ -448,11 +514,76 @@ class SessionWindow(QMainWindow):
         self.root = root
         self.setCentralWidget(central)
 
+        self.sheet = SheetOverlay(central, self.theme)
+        self.palette = PaletteOverlay(central, self.theme)
+        self._shortcuts()
+
+    def _make_home(self):
+        from ..screens.home import HomeScreen
+
+        return HomeScreen(self.shell, self, self.theme)
+
+    def _shortcuts(self) -> None:
+        QShortcut(QKeySequence("Ctrl+K"), self, activated=lambda: self.shell.show_palette(self))
+        QShortcut(QKeySequence("Ctrl+T"), self, activated=self._add_menu)
+        QShortcut(QKeySequence("Ctrl+W"), self, activated=self._close_current)
+        QShortcut(QKeySequence("Ctrl+Shift+D"), self, activated=self._detach_current)
+        QShortcut(QKeySequence("Ctrl+H"), self, activated=self.show_home)
+
     def _restore_geometry(self) -> None:
         saved = self.shell.store.window_state().get(self.window_key)
         if saved:
             self.restoreGeometry(QByteArray.fromBase64(saved.encode("ascii", "ignore")))
         return
+
+    # -- pages -----------------------------------------------------------
+    def show_home(self) -> None:
+        self.content.setCurrentWidget(self.home)
+        if hasattr(self.home, "refresh"):
+            self.home.refresh()
+        self.rail.set_active("home")
+
+    def show_stage(self) -> None:
+        self.content.setCurrentWidget(self.stage)
+        session_id = self.current_id()
+        view = self.shell.views.get(session_id) if session_id else None
+        self.rail.set_active(view.state.engine_id if view is not None else "home")
+
+    def _rail_selected(self, key: str) -> None:
+        if key == "home":
+            self.show_home()
+            return
+        self.show_stage()
+        for session_id in self.views:
+            view = self.shell.views.get(session_id)
+            if view is not None and view.state.engine_id == key:
+                self._select(session_id)
+                return
+        self.shell.open(key, window=self)
+        self.refresh_tabs()
+
+    def _close_current(self) -> None:
+        session_id = self.current_id()
+        if session_id:
+            self.shell.request_close(session_id, self)
+
+    def show_sheet(self, title: str, subtitle: str, content: QWidget,
+                   note: str = "", actions=()) -> None:
+        self.sheet.setGeometry(self.centralWidget().rect())
+        self.sheet.present(title, subtitle, content, note, actions)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        width = event.size().width()
+        compact = width < 940
+        inspector = SIZES["inspector_compact"] if compact else SIZES["inspector"]
+        for session_id in self.views:
+            view = self.shell.views.get(session_id)
+            if view is not None:
+                view.pane.apply_responsive(compact, inspector)
+        for overlay in (getattr(self, "sheet", None), getattr(self, "palette", None)):
+            if overlay is not None:
+                overlay.setGeometry(self.centralWidget().rect())
 
     def save_geometry(self) -> None:
         data = bytes(self.saveGeometry().toBase64()).decode("ascii")
@@ -471,6 +602,9 @@ class SessionWindow(QMainWindow):
         self.refresh_tabs()
         self.stage.setCurrentWidget(view.pane)
         view.pane.setFocus()
+        view.pane.apply_responsive(self.width() < 940,
+                                   SIZES["inspector_compact"] if self.width() < 940
+                                   else SIZES["inspector"])
 
     def remove_view(self, session_id: str) -> SessionView | None:
         if session_id not in self.views:
@@ -500,11 +634,17 @@ class SessionWindow(QMainWindow):
             if view is None:
                 continue
             status = view.lane.status()
+            # At 100% the worker is between the last progress callback and its
+            # finish event; a numeric badge there would say "1" for a job that
+            # has no work left to report.
+            badge = str(status.active) if status.active else None
+            if badge and status.running and not status.queued and status.progress >= 1.0:
+                badge = None
             tabs.append(Tab(
                 id=session_id,
                 label=view.state.label,
                 icon=engine_icon(view.state.engine_id),
-                badge=str(status.active) if status.active else None,
+                badge=badge,
                 running=bool(status.running),
                 progress=status.progress,
             ))
@@ -514,16 +654,22 @@ class SessionWindow(QMainWindow):
             active = order[self.stage.currentIndex()] if 0 <= self.stage.currentIndex() < len(order) else (
                 order[0] if order else "")
         self.tabs.set_tabs(tabs, active)
-        if active:
+        if self.content.currentWidget() is self.home:
+            self.setWindowTitle("Media Tool")
+        elif active:
             self.setWindowTitle(f"{next(tab.label for tab in tabs if tab.id == active)} — Media Tool")
         else:
             self.setWindowTitle("Media Tool")
 
     def _select(self, session_id: str) -> None:
         if session_id in self.views:
+            self.content.setCurrentWidget(self.stage)
             self.stage.setCurrentWidget(self.shell.views[session_id].pane)
             self.tabs.set_active(session_id)
             self.refresh_tabs()
+            view = self.shell.views.get(session_id)
+            if view is not None:
+                self.rail.set_active(view.state.engine_id)
 
     def _detach_current(self) -> None:
         session_id = self.current_id()
@@ -553,10 +699,9 @@ class SessionWindow(QMainWindow):
     def apply_theme(self, theme: Theme) -> None:
         self.theme = theme
         self.setStyleSheet(build_qss(theme))
-        self.mark.theme = theme
-        self.mark.update()
-        self.tabs.theme = theme
-        self.tabs.update()
+        self.titlebar.set_theme(theme)
+        self.rail.theme = theme
+        self.rail.update()
         # The strip builds coloured labels and chips once; rebuilding it is
         # cheaper than walking every child and is the only thing that cannot
         # be re-tinted through the stylesheet.
@@ -565,9 +710,25 @@ class SessionWindow(QMainWindow):
         self.activity.sessionActivated.connect(self.shell.reveal)
         self.root.replaceWidget(old, self.activity)
         old.deleteLater()
-        self.theme_button.setIcon(icons.icon(
-            "sun" if theme.name == "dark" else "moon", theme.text_2, 16))
-        self.detach_button.setIcon(icons.icon("detach", theme.text_2, 16))
+        previous_home = self.content.widget(0)
+        showing_home = self.content.currentWidget() is previous_home
+        self.home = self._make_home()
+        self.content.insertWidget(0, self.home)
+        if previous_home is not None:
+            self.content.removeWidget(previous_home)
+            previous_home.hide()
+            previous_home.setParent(None)
+            previous_home.deleteLater()
+        if showing_home:
+            self.content.setCurrentWidget(self.home)
+        self.activity.refresh(self.shell.activity())
+        for overlay in (self.sheet, self.palette):
+            overlay.hide()
+            overlay.setParent(None)
+            overlay.deleteLater()
+        self.sheet = SheetOverlay(self.centralWidget(), theme)
+        self.palette = PaletteOverlay(self.centralWidget(), theme)
+        self.refresh_tabs()
 
 
 class SessionShell(QObject):
@@ -579,6 +740,7 @@ class SessionShell(QObject):
         self.registry = registry
         self.theme: Theme = THEMES[theme]
         self.workspace = Workspace(store, registry)
+        self.engine_loader = EngineLoader(registry) if registry is not None else None
         self.hub = ActivityHub()
         self.views: dict[str, SessionView] = {}
         self.windows: dict[str, SessionWindow] = {}
@@ -590,10 +752,23 @@ class SessionShell(QObject):
     def engine_name(self, engine_id: str) -> str:
         return self.workspace.engine_name(engine_id)
 
+    def engine_icon(self, engine_id: str) -> str:
+        return engine_icon(engine_id)
+
+    def engine_blurb(self, engine_id: str) -> str:
+        return engine_blurb(engine_id)
+
+    def engine_id_exists(self, engine_id: str) -> bool:
+        return self.registry is None or self.registry.get(engine_id) is not None
+
     def engine_order(self) -> tuple[str, ...]:
         if self.registry is None:
             return ENGINE_ORDER
-        return tuple(record.id for record in self.registry.records())
+        available = {record.id for record in self.registry.records()}
+        known = [engine_id for engine_id in ENGINE_ORDER if engine_id in available]
+        extra = [record.id for record in self.registry.records()
+                 if record.id not in ENGINE_ORDER]
+        return tuple(known + extra)
 
     def default_engine(self) -> str:
         order = self.engine_order()
@@ -611,6 +786,8 @@ class SessionShell(QObject):
             window = self._window_for(state.window or MAIN, show=False)
             window.add_view(state.id)
         self.main.refresh_tabs()
+        if restored:
+            self.main.show_stage()
         self.refresh()
         return self.main
 
@@ -698,13 +875,16 @@ class SessionShell(QObject):
         state = self.workspace.open(engine_id, inputs=inputs, window=target.window_key)
         view = self._create_view(state)
         target.add_view(state.id)
+        target.show_stage()
         self.refresh()
         return view
 
-    def open_paths(self, paths: Iterable[str]) -> SessionView:
-        state = self.workspace.open_paths(paths, window=self.main.window_key)
+    def open_paths(self, paths: Iterable[str], window: SessionWindow | None = None) -> SessionView:
+        target = window or self.main
+        state = self.workspace.open_paths(paths, window=target.window_key)
         view = self._create_view(state)
-        self.main.add_view(state.id)
+        target.add_view(state.id)
+        target.show_stage()
         self.refresh()
         return view
 
@@ -803,6 +983,8 @@ class SessionShell(QObject):
         for window in list(self.windows.values()):
             window.refresh_tabs()
             window.activity.refresh(self.hub.snapshot())
+            if window.home.isVisible():
+                window.home.refresh()
 
     def activity(self) -> Activity:
         return self.hub.snapshot()
@@ -826,3 +1008,93 @@ class SessionShell(QObject):
         for view in list(self.views.values()):
             view.retheme(theme)
         self.refresh()
+
+    def toggle_theme(self) -> None:
+        self.set_theme("light" if self.theme.name == "dark" else "dark")
+
+    # -- overlays --------------------------------------------------------
+    def window_with_session(self, session_id: str) -> SessionWindow | None:
+        return self._window_with(session_id)
+
+    def _active_window(self, window: SessionWindow | None) -> SessionWindow | None:
+        return window or self._window_with(self.current_id()) or self.main
+
+    def current_id(self) -> str:
+        for window in self.windows.values():
+            session_id = window.current_id()
+            if session_id:
+                return session_id
+        return ""
+
+    def show_palette(self, window: SessionWindow | None = None) -> None:
+        target = self._active_window(window)
+        if target is None:
+            return
+        actions = []
+        for session_id in target.views:
+            view = self.views.get(session_id)
+            if view is None:
+                continue
+            actions.append((
+                f"Switch to {view.state.label}",
+                f"{self.engine_name(view.state.engine_id)} · "
+                f"{len(view.state.inputs)} inputs",
+                lambda sid=session_id: self.reveal(sid),
+            ))
+        for engine_id in self.engine_order():
+            actions.append((
+                f"New {self.engine_name(engine_id)} session",
+                "open a tab",
+                lambda engine=engine_id: self.open(engine, window=target),
+            ))
+        actions.extend([
+            ("Show home", "overview", target.show_home),
+            ("Open paths from clipboard", "intake", self.open_from_clipboard),
+            ("Toggle theme", self.theme.name, self.toggle_theme),
+            ("Engines & plugins", "manifests", lambda: self.show_engines(target)),
+            ("Settings", "shortcuts and themes", lambda: self.show_settings(target)),
+        ])
+        target.palette.present(actions)
+
+    def show_settings(self, window: SessionWindow | None = None) -> None:
+        target = self._active_window(window)
+        if target is None:
+            return
+        body = text_sheet(
+            self.theme,
+            "Sessions keep their settings, inputs and selection across theme switches, "
+            "detach and restart. Jobs are per-tab: every tab runs its own queue with no "
+            "global cap.\n\n"
+            "Ctrl+K  command palette\n"
+            "Ctrl+T  new tab\n"
+            "Ctrl+W  close tab\n"
+            "Ctrl+Shift+D  detach tab to a window\n"
+            "Ctrl+H  home",
+        )
+        target.show_sheet(
+            "Settings", "Appearance and shortcuts", body, "",
+            [("Toggle theme", self.toggle_theme, True),
+             ("Close", target.sheet.close_sheet, False)],
+        )
+
+    def show_engines(self, window: SessionWindow | None = None) -> None:
+        target = self._active_window(window)
+        if target is None:
+            return
+        if self.registry is None:
+            body = text_sheet(self.theme, "No engine registry is attached to this window.")
+        else:
+            records = {record.id: record for record in self.registry.records()}
+            order = [engine_id for engine_id in self.engine_order() if engine_id in records]
+            lines = [f"{records[engine_id].name} · {records[engine_id].id} · "
+                     f"{records[engine_id].version} · {records[engine_id].status}"
+                     for engine_id in order]
+            problems = self.registry.problems
+            if problems:
+                lines.append("")
+                lines.extend(f"· {problem}" for problem in problems)
+            body = text_sheet(self.theme, "\n".join(lines) or "No engines found.")
+        target.show_sheet(
+            "Engines & plugins", f"{len(self.engine_order())} built in", body, "",
+            [("Close", target.sheet.close_sheet, False)],
+        )

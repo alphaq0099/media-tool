@@ -383,9 +383,20 @@ class Chip(QFrame):
             )
         if num_first and number is not None:
             row.addWidget(number)
-        row.addWidget(label(text, size=11.5, color=theme.accent if accent else theme.text_2))
+        self._text_label = label(
+            text, size=11.5, color=theme.accent if accent else theme.text_2)
+        row.addWidget(self._text_label)
         if not num_first and number is not None:
             row.addWidget(number)
+        self._num_label = number
+
+    def set_values(self, text: str | None = None, num: str | None = None) -> None:
+        """Update a summary chip in place (file count and total size)."""
+        if text is not None:
+            self._text_label.setText(text)
+        if num is not None and self._num_label is not None:
+            self._num_label.setText(num)
+        self.adjustSize()
 
 
 class Segmented(QFrame):
@@ -430,6 +441,9 @@ class Segmented(QFrame):
             repolish(button)
         if self._on_change:
             self._on_change(position)
+
+    def current(self) -> int:
+        return self._group.checkedId()
 
     def set_index(self, position: int) -> None:
         self._buttons[position].setChecked(True)

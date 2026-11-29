@@ -110,6 +110,7 @@ SIZES = {
     "dropzone": 74,
     "dropzone_compact": 62,
     "inspector": 312,
+    "inspector_compact": 278,
     "runbar": 54,
     "activity": 38,
     "row": 34,

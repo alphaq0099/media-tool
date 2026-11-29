@@ -498,7 +498,7 @@ Any timer that fires while idle is a defect.
 | M0.5 | Style lab: tokens + Images session in Qt + screenshot diff harness — **done**, see 7.5 |
 | M1 | `core/` contracts, `engines/registry.py`, wrap the seven built-in engines, contract tests — **done**, see 5.6 and `tests/test_builtin_adapters.py` |
 | M2 | AppContext, Session, JobLane, TabHost, detach, Activity, single-instance IPC, schema 23 — **done** (Python lane layer), see 9.1 |
-| M3 | New shell: titlebar, rail, Home, run bar, inspector, sheet, palette; Images + Video |
+| M3 | New shell: titlebar, rail, Home, run bar, inspector, sheet, palette; Images screen — **in progress**, see 9.2 |
 | M4 | Engine manager, schema forms, script bridge, sample engines |
 | M5 | Live Archive watcher: safety, UI, journal, tray option |
 | M6 | Audio, Documents, Archives, Rename, Folders; accessibility; performance |
@@ -546,12 +546,49 @@ Launch the preview with `python run.py --v2 [paths…]`. The classic window stay
 until M3 replaces its screens. `--v2` also honours `--theme light`, `--screenshot` and
 `--exit-after-ms`, which the screenshot harnesses use.
 
+### 9.2 M3 engine screens (as built)
+
+M3 replaces the placeholder pane with real screens, engine by engine. The first increment covers
+Images plus the chrome every screen shares; other engines keep `PlaceholderScreen` until their
+layout lands, so the shell, lanes and persistence stay exercised by every tab.
+
+| Module | Responsibility |
+|---|---|
+| `screens/__init__.py` | `make_screen(view)`: one branch per engine, everything else falls back |
+| `screens/base.py` | `PlanTask` (one short-lived `QThread` per plan), core-input translation, header-only dimensions, decimal sizes |
+| `screens/images.py` | Head, drop zone, input table, inspector groups, run bar, plan sheet |
+| `screens/home.py` | Rail landing page: sessions, live lane counts, engine cards |
+| `screens/placeholder.py` | Interim screen for engines that have no layout yet |
+| `screens/sheet.py` | In-window sheet (plan preview, engine list, messages) with a theme-aware scrim |
+| `screens/palette.py` | Ctrl+K palette over tabs, engines and actions |
+
+Rules the screens follow:
+
+- The session owns the draft. Every control writes through `view.remember(settings=…)`; a theme
+  switch rebuilds the pane from `SessionState`, and nothing runnable is stored.
+- `_selection_known` is view-only and is stripped by `without_ui_keys` before an engine sees the
+  settings map.
+- Planning happens only on Preview or Start, on a worker thread. The sheet shows the frozen plan
+  first; Start enqueues exactly those specs through the tab's lane, so preview and run cannot disagree.
+- New inputs (dropped files, a scanned folder) are selected by default; removing one never
+  re-selects the remainder. All/Images/Issues filters are view-only.
+- Images maps one-to-one onto its manifest: WebP/JPEG/PNG, quality, resize mode with fit/percent
+  fields, EXIF and profile switches, destination, keep originals, unique-name conflict, reset.
+- The inspector narrows 312→278 px below 940 px window width; the head goes 59→53 and the drop
+  zone 74→62 in the same step, matching the prototype's compact metric.
+- Chrome: title-bar search/detach/theme/settings, rail with a Home entry, `Ctrl+K` palette,
+  `Ctrl+T/W/Shift+D/H`, and engine/settings sheets. Overlays are recreated with the theme.
+
+Verified by hand and in `tests/test_screens.py`: a two-image plan previews, starts, converts to
+WebP through the shared store, writes both targets and clears the tab badge; the same flow runs
+in light and dark, wide and narrow, and survives a theme switch with the draft intact.
+
 ---
 
 ## 10. Testing
 
-- Existing pytest suite must stay green at every milestone. Last M2 run: 1128 passed,
-  7 skipped (35 min on Windows).
+- Existing pytest suite must stay green at every milestone. Last M3 run: 1138 passed,
+  7 skipped (29:36 on Windows). M2 was 1128 passed.
 - New: registry contract tests (manifest, discovery, duplicates, broken entries, hash pin) —
   `tests/test_engine_registry.py`.
 - New: style-lab tests — shell geometry at 1440/1024, compact mode, non-blank render, theme
@@ -561,6 +598,8 @@ until M3 replaces its screens. `--v2` also honours `--theme light`, `--screensho
 - New: session tests — `tests/test_sessions.py` (restore round-trip, schema migration, lanes
   running side by side, cancellation, real job through the shared store, activity counts,
   detach/close policy, single-instance forwarding).
+- New: screen tests — `tests/test_screens.py` (Images composition, draft persistence across a
+  pane rebuild, selection/removal, filters, preview→start→outputs end to end, reset defaults).
 - New: screenshot diff harness (`scripts/capture_design_lab.py`), run manually; the gate test
   runs automatically when the local prototype shots exist.
 - Manual: keyboard-only pass, 125/150/200 % DPI, light/dark, reduce motion.

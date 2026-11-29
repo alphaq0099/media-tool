@@ -436,6 +436,126 @@ QLabel#JobProgressText {
     color: %(text_3)s;
 }
 
+/* ---------- stage, home ---------- */
+QStackedWidget#Stage,
+QWidget#Stage,
+QWidget#HomeScroll,
+QWidget#HomeBody {
+    background: %(bg)s;
+}
+QFrame#HomeHero {
+    background: %(surface)s;
+    border: 1px solid %(border)s;
+    border-radius: 12px;
+}
+QLabel#HomeTitle,
+QLabel#HomeStat {
+    color: %(text)s;
+}
+QFrame#HomeCard {
+    background: %(surface)s;
+    border: 1px solid %(border)s;
+    border-radius: 10px;
+}
+QFrame#HomeSessionRow {
+    background: %(surface_2)s;
+    border: 1px solid %(border)s;
+    border-radius: 8px;
+}
+QLabel#HomeSection {
+    color: %(text_3)s;
+}
+QFrame#SessionCard {
+    background: %(surface)s;
+    border: 1px solid %(border)s;
+    border-radius: 10px;
+}
+
+/* ---------- sheets ---------- */
+QFrame#SheetCard {
+    background: %(surface)s;
+    border: 1px solid %(border_2)s;
+    border-radius: 14px;
+}
+QWidget#SheetHead {
+    background: transparent;
+    border: none;
+    border-bottom: 1px solid %(border)s;
+}
+QLabel#SheetTitle {
+    color: %(text)s;
+}
+QLabel#SheetSub,
+QLabel#SheetFootNote {
+    color: %(text_3)s;
+}
+QWidget#SheetBody,
+QWidget#SheetList {
+    background: transparent;
+}
+QScrollArea#SheetScroll {
+    background: transparent;
+    border: none;
+}
+QFrame#SheetRow {
+    background: transparent;
+    border: none;
+    border-bottom: 1px solid %(border)s;
+}
+QFrame#SheetRow:hover {
+    background: %(surface_2)s;
+}
+QFrame#SheetIssueBox {
+    background: %(surface_2)s;
+    border: 1px solid %(border)s;
+    border-radius: 8px;
+}
+QWidget#SheetFoot {
+    background: %(surface_2)s;
+    border: none;
+    border-top: 1px solid %(border)s;
+}
+
+/* ---------- command palette ---------- */
+QFrame#PaletteCard {
+    background: %(surface)s;
+    border: 1px solid %(border_2)s;
+    border-radius: 12px;
+}
+QWidget#PaletteHead {
+    background: transparent;
+    border: none;
+    border-bottom: 1px solid %(border)s;
+}
+QLineEdit#PaletteInput {
+    background: transparent;
+    border: none;
+    color: %(text)s;
+}
+QListWidget#PaletteList {
+    background: transparent;
+    border: none;
+    outline: 0;
+    padding: 6px;
+}
+QListWidget#PaletteList::item {
+    height: 30px;
+    padding: 5px 10px;
+    border-radius: 7px;
+    color: %(text_2)s;
+}
+QListWidget#PaletteList::item:selected {
+    background: %(accent_soft)s;
+    color: %(text)s;
+}
+QListWidget#PaletteList::item:hover {
+    background: %(surface_2)s;
+}
+QLabel#PaletteHint,
+QLabel#PaletteEmpty {
+    color: %(text_3)s;
+}
+
 /* ---------- scrollbars ---------- */
 QScrollBar:vertical {
     background: transparent;
