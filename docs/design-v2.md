@@ -550,9 +550,9 @@ same engine may run in another tab, two lanes run concurrently, cancel keeps lat
 copy job runs through the shared store, detach survives a running job, quitting keeps tabs and
 their grouping, IPC forwards paths and closes the peer as receipt.
 
-Launch the preview with `python run.py --v2 [paths…]`. The classic window stays the default
-until M3 replaces its screens. `--v2` also honours `--theme light`, `--screenshot` and
-`--exit-after-ms`, which the screenshot harnesses use.
+Launch the preview with `python run.py --v2 [paths…]`. All seven engine screens now live in the
+new shell, but the classic window stays the default until the release switch in M7. `--v2` also
+honours `--theme light`, `--screenshot` and `--exit-after-ms`, which the screenshot harnesses use.
 
 ### 9.2 M3 engine screens (as built)
 
