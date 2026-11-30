@@ -593,7 +593,9 @@ Rules the screens follow:
   Quality (CRF) or target size in MB/MiB, speed, resize, audio/subtitle track selection,
   omitted-track consent, destination and conflict rules. Incompatible container/codec pairs are
   disabled, VP9 cannot use a size target, H.265/VP9 quality is chosen from their four valid CRF
-  levels, and Remux disables everything that would re-encode without discarding the draft: the
+  levels — the preset list prints the value each codec really uses (H.265 32/28/24/20, VP9
+  40/32/26/20, H.264 28/23/20/18) while the stored key stays one of the four shared planner
+  keys — and Remux disables everything that would re-encode without discarding the draft: the
   stored session keeps target size and resize, while only the copy sent to the planner is reduced
   to quality/keep-original. Durations fill in from the frozen plan and the size budget is fixed
   at plan time, so the table never spawns a background probe. The `video_allow_omissions` setting
@@ -671,7 +673,15 @@ Rules the screens follow:
 - Segmented controls paint the chosen option in the accent with accent ink, exactly like the
   primary button, and fall back to a muted surface when disabled. Selects ignore the wheel while
   their list is closed, so scrolling the inspector can no longer rewrite a setting by accident;
-  an open list still scrolls normally.
+  an open list still scrolls normally. In the popup, the row under the pointer paints in the
+  accent tint and the current choice keeps a neutral band, so hovering always shows what a click
+  will pick.
+- Range sliders jump to the clicked value and then drag from the pointer, instead of stepping by
+  the page increment; the wheel over a slider is passed to the inspector, because scrolling the
+  form must never retune a setting.
+- A group drops the 12 px gap under a field when a coupling rule hides that field, and gives
+  the trailing visible field the prototype's 2 px margin, so a hidden office note or unused row
+  never leaves a hole between the visible groups.
 - The inspector narrows 312→278 px below 940 px window width; the head goes 59→53 and the drop
   zone 74→62 in the same step, matching the prototype's compact metric. It scrolls when a form
   is taller than the window (the prototype's `overflow:auto`), so Output is always reachable.
@@ -700,6 +710,8 @@ selection/removal and pattern skipping are covered separately. A real root with 
 previews through the Folders planner, starts through the lane, and leaves the entries one
 level up with the emptied parents removed; all/selected scope, root replacement, drafts
 across a rebuild and the sheet's `Parent/entry → entry` labels are covered separately.
+Tab-strip overflow, slider click mapping and the popup hover row are covered by
+`tests/test_shell_widgets.py`.
 
 Probe shots in `artifacts/m3/`: `video-screen.png` (wide, dark), `video-screen-light.png`,
 `video-screen-narrow.png`, `video-plan.png` (frozen plan sheet), `video-remux.png` and
@@ -737,6 +749,9 @@ with one extra rule: a tab may hold one session per engine, so work is never los
 - Persistence is `TabState` (`id`, `window`, `position`, ordered sessions, active session) plus
   the session's `tab` id. Empty Home tabs survive a restart; sessions saved by schema 23 are
   grouped into one tab each on first load.
+- The strip scrolls when the tabs outgrow the title bar: painted chevrons at both ends page
+  through the row, the wheel scrolls it, and activating a tab (or resizing the window) scrolls
+  just enough to reveal it. `+` stays pinned at the right while the row passes underneath.
 
 The probe shots in `artifacts/m3/` cover a Home tab, two Video tabs, Images and Video sharing a
 tab with an Images job reporting while Video is visible, Home listing this tab's engines, and
@@ -746,8 +761,9 @@ light/narrow Home.
 
 ## 10. Testing
 
-- Existing pytest suite must stay green at every milestone. Last M3 run: 1198 passed,
-  7 skipped (40:31 on Windows). M2 was 1128 passed; the earlier M3 pass was 1185.
+- Existing pytest suite must stay green at every milestone. Last run: 1202 passed, 7 skipped
+  (36:54 on Windows; one queue-completion timing assertion flaked under concurrent load and
+  passed on its own). M3 closed at 1198 passed; M2 was 1128; the earlier M3 pass was 1185.
 - New: registry contract tests (manifest, discovery, duplicates, broken entries, hash pin) —
   `tests/test_engine_registry.py`.
 - New: style-lab tests — shell geometry at 1440/1024, compact mode, non-blank render, theme
@@ -777,6 +793,9 @@ light/narrow Home.
   a real one-level preview→start that removes emptied parents, and selected scope limiting the
   plan to the chosen parents; every built-in engine resolving to a real screen, the selected
   segment painting the accent, and selects ignoring a closed-list wheel).
+- New: shell widget tests — `tests/test_shell_widgets.py` (4: tab-strip overflow scrolling,
+  both chevrons and reveal-on-activate; slider click-jump with the wheel left to the inspector;
+  a hidden field taking its gap with it; the popup row following the pointer).
 - New: screenshot diff harness (`scripts/capture_design_lab.py`), run manually; the gate test
   runs automatically when the local prototype shots exist.
 - Manual: keyboard-only pass, 125/150/200 % DPI, light/dark, reduce motion.

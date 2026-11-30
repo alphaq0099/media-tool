@@ -35,6 +35,7 @@ from ..design.primitives import (
 )
 from ..design.shell import DropZone, FileTable, Inspector, RunBar
 from ..design.tokens import SIZES
+from ..video_formats import HEVC_QUALITY, VP9_QUALITY
 from .base import (
     VIDEO_FILTER,
     VIDEO_SUFFIXES,
@@ -91,7 +92,22 @@ MODE_LABELS = ("Quality", "Target size")
 PRESETS = ("superfast", "veryfast", "medium")
 PRESET_LABELS = ("Fastest", "Fast", "Balanced")
 QUALITY_CRFS = (28, 23, 20, 18)
-QUALITY_LABELS = ("Low (28)", "Balanced (23)", "High (20)", "Best (18)")
+QUALITY_NAMES = ("Low", "Balanced", "High", "Best")
+# The planner accepts these four keys for every codec and maps them to that
+# codec's own CRF, so the preset list must show the value it will really use.
+QUALITY_LEVELS = {
+    "h264": dict(zip(QUALITY_CRFS, QUALITY_CRFS)),
+    "hevc": HEVC_QUALITY,
+    "vp9": VP9_QUALITY,
+}
+
+
+def quality_labels(codec: str) -> tuple[str, ...]:
+    levels = QUALITY_LEVELS.get(codec, QUALITY_LEVELS["h264"])
+    return tuple(f"{name} ({levels[crf]})"
+                 for name, crf in zip(QUALITY_NAMES, QUALITY_CRFS))
+
+
 AUDIO_MODES = ("single", "all", "custom", "none")
 AUDIO_LABELS = ("One track", "All tracks", "Choose tracks", "No audio")
 AUDIO_KBPS = (64, 96, 128, 192, 256, 320)
@@ -300,7 +316,8 @@ class VideoScreen(QWidget):
         nearest = min(range(len(QUALITY_CRFS)),
                       key=lambda index: abs(QUALITY_CRFS[index] - crf))
         self.quality_select = SelectField(
-            self.theme, "Quality", QUALITY_LABELS, hint="codec levels", index=nearest)
+            self.theme, "Quality preset", quality_labels(selected_codec),
+            hint=f"{CODEC_NAMES[selected_codec]} levels", index=nearest)
         self.quality_select.select.currentIndexChanged.connect(self._changed)
         codec.add(self.quality_select, gap=8)
 
@@ -577,13 +594,11 @@ class VideoScreen(QWidget):
         if self._updating:
             return
         codec = self._codec()
-        if codec != "h264":
-            current = self.quality_range.slider.value()
-            nearest = min(range(len(QUALITY_CRFS)),
-                          key=lambda index: abs(QUALITY_CRFS[index] - current))
-            self.quality_select.select.blockSignals(True)
-            self.quality_select.select.setCurrentIndex(nearest)
-            self.quality_select.select.blockSignals(False)
+        current = self.quality_range.slider.value()
+        nearest = min(range(len(QUALITY_CRFS)),
+                      key=lambda index: abs(QUALITY_CRFS[index] - current))
+        self.quality_select.select.set_items(quality_labels(codec), index=nearest)
+        self.quality_select.set_hint(f"{CODEC_NAMES[codec]} levels")
         self._sync_controls()
         self._changed()
 
@@ -624,6 +639,11 @@ class VideoScreen(QWidget):
         self.codec_seg.setEnabled(not remux)
 
         codec = self._codec()
+        labels = quality_labels(codec)
+        select = self.quality_select.select
+        if select.count() != len(labels) or select.itemText(0) != labels[0]:
+            select.set_items(labels)
+        self.quality_select.set_hint(f"{CODEC_NAMES[codec]} levels")
         self.mode_seg.set_item_enabled(1, not remux and codec != "vp9")
         if codec == "vp9" and self.mode_seg.current() == 1:
             self._set_mode_silently(0)
@@ -740,7 +760,12 @@ class VideoScreen(QWidget):
                       f"{float(settings.get('video_target_size', 10)):g} "
                       f"{settings.get('video_target_unit', 'MB')} each")
         else:
-            detail = f"{container} · {codec} · CRF {int(settings.get('video_crf', 23))}"
+            # The preset keys are shared across codecs; show the CRF the
+            # chosen codec will actually use, not the H.264 key behind it.
+            codec_id = str(settings.get("video_codec", "h264"))
+            raw = int(settings.get("video_crf", 23))
+            crf = QUALITY_LEVELS.get(codec_id, QUALITY_LEVELS["h264"]).get(raw, raw)
+            detail = f"{container} · {codec} · CRF {crf}"
             mode = str(settings.get("resize_mode", "none"))
             if mode == "dimensions":
                 detail += (f" · {int(settings.get('resize_width', 1920))}"

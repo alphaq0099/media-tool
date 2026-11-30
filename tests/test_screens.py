@@ -345,6 +345,8 @@ def test_video_container_and_codec_stay_compatible(opened_video):
     assert view.state.settings["extension"] == "webm"
     assert view.state.settings["video_codec"] == "vp9"
     assert screen.codec_seg.current() == 2
+    assert screen.quality_select.select.itemText(0) == "Low (40)"
+    assert screen.quality_select.hint_label.text() == "VP9 levels"
     # VP9 has no target-size mode.
     assert screen.mode_seg._buttons[1].isEnabled() is False
 
@@ -354,13 +356,18 @@ def test_video_container_and_codec_stay_compatible(opened_video):
 
     screen.codec_seg.set_index(1)  # H.265
     assert view.state.settings["video_codec"] == "hevc"
+    # The preset list shows the CRF H.265 will actually use, not the H.264 key.
+    assert [screen.quality_select.select.itemText(index) for index in range(4)] == [
+        "Low (32)", "Balanced (28)", "High (24)", "Best (20)"]
+    assert screen.quality_select.hint_label.text() == "H.265 levels"
     # H.265 has four quality levels; the slider snaps to the nearest one.
     screen.quality_range.slider.setValue(24)
     screen._codec_changed()
     assert view.state.settings["video_crf"] == 23
     screen.quality_select.select.setCurrentIndex(0)
     assert view.state.settings["video_crf"] == 28
-    assert "MKV · H.265 · CRF 28" in screen.runbar._summary_labels[2][0].text()
+    # The run bar shows the H.265 CRF that level (28) maps to, not the key.
+    assert "MKV · H.265 · CRF 32" in screen.runbar._summary_labels[2][0].text()
 
 
 def test_video_remux_disables_reencoding_but_keeps_the_convert_draft(opened_video):

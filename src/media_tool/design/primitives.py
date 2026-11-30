@@ -9,6 +9,8 @@ from typing import Callable, Sequence
 
 from PySide6.QtCore import (
     QEasingCurve,
+    QEvent,
+    QPoint,
     QPointF,
     QPropertyAnimation,
     QRectF,
@@ -40,6 +42,9 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSlider,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QVBoxLayout,
     QWidget,
 )
@@ -573,13 +578,51 @@ class SwitchRow(QWidget):
 
 
 class RangeSlider(QSlider):
-    """Slider painted like the browser control in the prototype."""
+    """Slider painted like the browser control in the prototype.
+
+    Clicking anywhere on the track jumps straight to that value, and the wheel
+    is left to the inspector: scrolling the form must never retune a setting.
+    """
 
     def __init__(self, theme: Theme, orientation: Qt.Orientation = Qt.Orientation.Horizontal):
         super().__init__(orientation)
         self.theme = theme
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(18)
+
+    def _value_at(self, x: float) -> int:
+        span = self.maximum() - self.minimum()
+        if span <= 0:
+            return self.minimum()
+        usable = max(1.0, self.width() - 16.0)
+        ratio = min(1.0, max(0.0, (x - 8.0) / usable))
+        return self.minimum() + int(round(ratio * span))
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() != Qt.MouseButton.LeftButton:
+            super().mousePressEvent(event)
+            return
+        self.setValue(self._value_at(event.position().x()))
+        self.setSliderDown(True)
+        event.accept()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self.isSliderDown():
+            self.setValue(self._value_at(event.position().x()))
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if self.isSliderDown() and event.button() == Qt.MouseButton.LeftButton:
+            self.setValue(self._value_at(event.position().x()))
+            self.setSliderDown(False)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        event.ignore()
 
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
@@ -712,6 +755,55 @@ class TextAreaField(QWidget):
         column.addWidget(self.edit)
 
 
+class _SelectItemDelegate(QStyledItemDelegate):
+    """Paint the row under the pointer, which the style sheet cannot.
+
+    A closed select already shows the current choice, so the popup only needs
+    two clear bands: a neutral one for the current row and a teal tint for the
+    row the pointer is about to pick.
+    """
+
+    def __init__(self, theme: Theme):
+        super().__init__()
+        self.theme = theme
+        self.hovered = -1
+        self.view = None
+
+    def attach(self, view) -> None:
+        self.view = view
+        view.setMouseTracking(True)
+        view.viewport().setMouseTracking(True)
+        view.viewport().installEventFilter(self)
+
+    def _track(self, point: QPoint) -> None:
+        index = self.view.indexAt(point) if self.view is not None else None
+        row = index.row() if index is not None and index.isValid() else -1
+        if row != self.hovered:
+            self.hovered = row
+            if self.view is not None:
+                self.view.viewport().update()
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if event.type() == QEvent.Type.MouseMove:
+            self._track(event.position().toPoint())
+        elif event.type() == QEvent.Type.Leave:
+            self.hovered = -1
+            if self.view is not None:
+                self.view.viewport().update()
+        return super().eventFilter(watched, event)
+
+    def paint(self, painter, option, index) -> None:
+        hovered = index.row() == self.hovered
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        if hovered or selected:
+            painter.fillRect(
+                option.rect,
+                qcolor(self.theme.accent_soft if hovered else self.theme.surface_3))
+        clean = QStyleOptionViewItem(option)
+        clean.state &= ~QStyle.StateFlag.State_Selected
+        super().paint(painter, clean, index)
+
+
 class Select(QComboBox):
     def __init__(self, theme: Theme, items: Sequence[str], *, index: int = 0):
         super().__init__()
@@ -722,6 +814,29 @@ class Select(QComboBox):
         self.setFixedHeight(32)
         self.setFont(font(12.5))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._delegate = _SelectItemDelegate(theme)
+
+    def showPopup(self) -> None:  # noqa: N802
+        # Build the popup view only when a list is opened, and give it the
+        # delegate that paints the row under the pointer.
+        view = self.view()
+        if self._delegate.view is not view:
+            view.setItemDelegate(self._delegate)
+            self._delegate.attach(view)
+        # A new list opens with no row under the pointer.
+        self._delegate.hovered = -1
+        super().showPopup()
+
+    def set_items(self, items: Sequence[str], *, index: int | None = None) -> None:
+        """Replace the choices without announcing a change mid-update."""
+        choices = list(items)
+        previous = self.currentIndex() if index is None else index
+        self.blockSignals(True)
+        self.clear()
+        self.addItems(choices)
+        if choices:
+            self.setCurrentIndex(max(0, min(previous, len(choices) - 1)))
+        self.blockSignals(False)
 
     def paintEvent(self, event) -> None:  # noqa: N802
         super().paintEvent(event)
@@ -765,11 +880,17 @@ class SelectField(QWidget):
         head.setContentsMargins(0, 0, 0, 0)
         head.addWidget(label(title, size=11.5, color=theme.text_2, name="FieldLabel"))
         head.addStretch(1)
+        self.hint_label = None
         if hint:
-            head.addWidget(label(hint, size=10.5, color=theme.text_3, name="FieldHint"))
+            self.hint_label = label(hint, size=10.5, color=theme.text_3, name="FieldHint")
+            head.addWidget(self.hint_label)
         column.addLayout(head)
         self.select = Select(theme, items, index=index)
         column.addWidget(self.select)
+
+    def set_hint(self, hint: str) -> None:
+        if self.hint_label is not None:
+            self.hint_label.setText(hint)
 
 
 class CheckBox(QFrame):

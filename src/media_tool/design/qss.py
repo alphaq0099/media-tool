@@ -336,9 +336,11 @@ QComboBox#Select QAbstractItemView {
     background: %(surface_2)s;
     border: 1px solid %(border_2)s;
     color: %(text)s;
-    selection-background-color: %(accent_soft)s;
-    selection-color: %(text)s;
     outline: none;
+}
+QComboBox#Select QAbstractItemView::item {
+    min-height: 28px;
+    padding: 0 10px;
 }
 QLabel#RangeValue {
     background: %(surface_2)s;

@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Sequence
 
-from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFontMetrics,
@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSpacerItem,
     QVBoxLayout,
     QWidget,
 )
@@ -68,6 +69,8 @@ class TabStrip(QWidget):
     tabClosed = Signal(str)
     addRequested = Signal()
 
+    ARROW = 22.0
+
     def __init__(self, theme: Theme):
         super().__init__()
         self.theme = theme
@@ -76,9 +79,15 @@ class TabStrip(QWidget):
         self._hover: str | None = None
         self._hover_close: str | None = None
         self._hover_add = False
+        self._hover_arrow: str | None = None
         self._rects: dict[str, QRectF] = {}
         self._close_rects: dict[str, QRectF] = {}
         self._add_rect = QRectF()
+        self._arrow_left = QRectF()
+        self._arrow_right = QRectF()
+        # Tabs beyond the strip stay reachable: the wheel scrolls them into
+        # view and painted chevrons sit at either end while the row overflows.
+        self._scroll = 0.0
         self.setMouseTracking(True)
         self.setFixedHeight(48)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -86,10 +95,12 @@ class TabStrip(QWidget):
     def set_tabs(self, tabs: Sequence[Tab], active: str) -> None:
         self._tabs = list(tabs)
         self._active = active
+        self._reveal(active)
         self.update()
 
     def set_active(self, tab_id: str) -> None:
         self._active = tab_id
+        self._reveal(tab_id)
         self.update()
 
     def set_progress(self, tab_id: str, progress: float) -> None:
@@ -110,10 +121,55 @@ class TabStrip(QWidget):
         width += 6 + 16 + 9
         return min(190.0, width)
 
+    def _tabs_width(self) -> float:
+        return sum(self._tab_width(tab) + 4 for tab in self._tabs)
+
+    def _overflows(self) -> bool:
+        return self._tabs_width() + 30 > max(1.0, self.width() - 4)
+
+    def _viewport(self) -> tuple[float, float]:
+        if not self._overflows():
+            return 2.0, max(2.0, self.width() - 2.0)
+        # Chevrons at both ends of the scrolling row, then the pinned New-tab
+        # button at the far right; tabs scroll between the chevrons.
+        return (2.0 + self.ARROW,
+                max(2.0 + self.ARROW, self.width() - 34.0 - self.ARROW - 2.0))
+
+    def _max_scroll(self) -> float:
+        left, right = self._viewport()
+        return min(0.0, (right - left) - self._tabs_width())
+
+    def _scroll_by(self, delta: float) -> None:
+        self._scroll = min(0.0, max(self._max_scroll(), self._scroll + delta))
+        self._layout()
+        self.update()
+
+    def _reveal(self, tab_id: str) -> None:
+        """Scroll just enough to keep the chosen tab inside the strip."""
+        if not self._tabs:
+            self._scroll = 0.0
+            self._layout()
+            return
+        self._layout()
+        rect = self._rects.get(tab_id)
+        if rect is None:
+            self._layout()
+            return
+        left, right = self._viewport()
+        if rect.left() < left:
+            self._scroll += left - rect.left()
+        elif rect.right() > right:
+            self._scroll -= rect.right() - right
+        self._scroll = min(0.0, max(self._max_scroll(), self._scroll))
+        self._layout()
+
     def _layout(self) -> None:
         self._rects.clear()
         self._close_rects.clear()
-        x = 2.0
+        overflow = self._overflows()
+        left, right = self._viewport()
+        self._scroll = min(0.0, max(self._max_scroll(), self._scroll))
+        x = left + self._scroll
         top = (self.height() - 32) / 2
         for tab in self._tabs:
             width = self._tab_width(tab)
@@ -121,20 +177,44 @@ class TabStrip(QWidget):
             self._rects[tab.id] = rect
             self._close_rects[tab.id] = QRectF(rect.right() - 9 - 16, top + 8, 16, 16)
             x += width + 4
-        self._add_rect = QRectF(x, (self.height() - 30) / 2, 30, 30)
+        middle = (self.height() - 30) / 2
+        if overflow:
+            self._add_rect = QRectF(self.width() - 34, middle, 30, 30)
+            self._arrow_left = QRectF(2, middle, self.ARROW - 2, 30)
+            self._arrow_right = QRectF(self.width() - 34 - self.ARROW, middle,
+                                       self.ARROW - 2, 30)
+        else:
+            self._add_rect = QRectF(x, middle, 30, 30)
+            self._arrow_left = QRectF()
+            self._arrow_right = QRectF()
 
     def _hit(self, point) -> tuple[str | None, bool]:
+        left, right = self._viewport()
+        if point.x() < left or point.x() > right:
+            return None, False
         for tab_id, rect in self._rects.items():
             if rect.contains(point):
                 return tab_id, self._close_rects[tab_id].contains(point)
         return None, False
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
-        tab_id, close = self._hit(event.position())
-        add = self._add_rect.contains(event.position())
-        changed = (tab_id, close, add) != (self._hover, self._hover_close, self._hover_add)
-        self._hover, self._hover_close, self._hover_add = tab_id, (tab_id if close else None), add
-        if close or add:
+        point = event.position()
+        arrow = None
+        if self._overflows():
+            if self._arrow_left.contains(point) and self._scroll < 0:
+                arrow = "left"
+            elif (self._arrow_right.contains(point)
+                  and self._scroll > self._max_scroll()):
+                arrow = "right"
+        tab_id, close = (None, False) if arrow else self._hit(point)
+        add = not arrow and self._add_rect.contains(point)
+        changed = (tab_id, close, add, arrow) != (
+            self._hover, self._hover_close, self._hover_add, self._hover_arrow)
+        self._hover = tab_id
+        self._hover_close = tab_id if close else None
+        self._hover_add = add
+        self._hover_arrow = arrow
+        if close or add or arrow:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         elif tab_id:
             self.setCursor(Qt.CursorShape.ArrowCursor)
@@ -147,13 +227,38 @@ class TabStrip(QWidget):
         self._hover = None
         self._hover_close = None
         self._hover_add = False
+        self._hover_arrow = None
         self.unsetCursor()
         self.update()
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        if not self._overflows():
+            event.ignore()
+            return
+        delta = event.angleDelta().y() or event.angleDelta().x()
+        if not delta:
+            event.ignore()
+            return
+        # Wheel down (negative) walks toward the right-hand tabs.
+        self._scroll_by(delta / 120 * 96)
+        event.accept()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._reveal(self._active)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if event.button() != Qt.MouseButton.LeftButton:
             return
         point = event.position()
+        if self._overflows():
+            if self._arrow_left.contains(point) and self._scroll < 0:
+                self._scroll_by(max(120.0, self._viewport()[1] - self._viewport()[0] - 40))
+                return
+            if (self._arrow_right.contains(point)
+                    and self._scroll > self._max_scroll()):
+                self._scroll_by(-max(120.0, self._viewport()[1] - self._viewport()[0] - 40))
+                return
         if self._add_rect.contains(point):
             self.addRequested.emit()
             return
@@ -169,6 +274,9 @@ class TabStrip(QWidget):
         self._layout()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        left, right = self._viewport()
+        painter.save()
+        painter.setClipRect(QRectF(left, 0, max(0.0, right - left), self.height()))
         for tab in self._tabs:
             rect = self._rects[tab.id]
             active = tab.id == self._active
@@ -241,6 +349,7 @@ class TabStrip(QWidget):
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(qcolor(self.theme.accent))
                 painter.drawRoundedRect(line, 1, 1)
+        painter.restore()
 
         if self._hover_add:
             painter.setPen(Qt.PenStyle.NoPen)
@@ -251,6 +360,21 @@ class TabStrip(QWidget):
             int(self._add_rect.y() + 7),
             icons.pixmap("plus", self.theme.text if self._hover_add else self.theme.text_3, 16),
         )
+
+        if self._overflows():
+            for name, rect, enabled, angle in (
+                ("left", self._arrow_left, self._scroll < 0, 90),
+                ("right", self._arrow_right, self._scroll > self._max_scroll(), -90),
+            ):
+                if self._hover_arrow == name and enabled:
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.setBrush(qcolor(self.theme.surface_2))
+                    painter.drawRoundedRect(rect, 7, 7)
+                colour = (self.theme.text if self._hover_arrow == name
+                          else self.theme.text_2 if enabled else self.theme.text_3)
+                pixmap = icons.rotated("chev", colour, 14, angle)
+                painter.drawPixmap(
+                    int(rect.center().x() - 7), int(rect.center().y() - 7), pixmap)
         painter.end()
 
 
@@ -745,6 +869,10 @@ class Group(QWidget):
         self.body_layout.setContentsMargins(0, 0, 0, 0)
         self.body_layout.setSpacing(0)
         column.addWidget(self.body)
+        # The gap under a field belongs to that field. When a coupling rule
+        # hides it (an office note, an unused resize row) the gap goes too,
+        # instead of leaving a hole between the visible rows.
+        self._gaps: dict[QWidget, tuple[QSpacerItem, int]] = {}
         self.header.clicked.connect(self.toggle)
         if collapsed:
             self.set_collapsed(True)
@@ -758,8 +886,53 @@ class Group(QWidget):
 
     def add(self, widget: QWidget, *, gap: int = 12) -> None:
         self.body_layout.addWidget(widget)
-        if gap:
-            self.body_layout.addSpacing(gap)
+        if not gap:
+            return
+        spacer = QSpacerItem(
+            0, gap, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        self.body_layout.addItem(spacer)
+        self._gaps[widget] = (spacer, gap)
+        widget.installEventFilter(self)
+        self._sync_gaps()
+
+    def _set_gap(self, widget: QWidget, height: int) -> None:
+        record = self._gaps.get(widget)
+        if record is None:
+            return
+        spacer, _gap = record
+        if spacer.sizeHint().height() == height:
+            return
+        spacer.changeSize(0, height, QSizePolicy.Policy.Minimum,
+                          QSizePolicy.Policy.Fixed)
+        self.body_layout.invalidate()
+
+    def _sync_gaps(self) -> None:
+        """Give the trailing field the prototype's 2 px margin.
+
+        Hidden fields lose their gap entirely, and only the last visible
+        widget keeps a short gap (`.field:last-child`); any widget with its
+        own trailing widget after it keeps its full gap.
+        """
+        last_visible: QWidget | None = None
+        for index in range(self.body_layout.count()):
+            item = self.body_layout.itemAt(index)
+            widget = item.widget() if item is not None else None
+            if widget is not None and not widget.isHidden():
+                last_visible = widget
+        for widget, (_spacer, gap) in self._gaps.items():
+            if widget.isHidden():
+                self._set_gap(widget, 0)
+            elif widget is last_visible:
+                self._set_gap(widget, 2)
+            else:
+                self._set_gap(widget, gap)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if (isinstance(watched, QWidget)
+                and watched in self._gaps
+                and event.type() in (QEvent.Type.Show, QEvent.Type.Hide)):
+            self._sync_gaps()
+        return super().eventFilter(watched, event)
 
 
 class Inspector(QFrame):
