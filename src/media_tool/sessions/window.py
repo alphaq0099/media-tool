@@ -116,7 +116,7 @@ ACCEPTS = {
     "images": frozenset({"Image"}),
     "video": frozenset({"Video"}),
     "audio": frozenset({"Audio", "Video"}),
-    "documents": frozenset({"Document"}),
+    "documents": frozenset({"Document", "Image"}),
     "archives": frozenset({"Archive"}),
     "folders": frozenset({"Folder"}),
 }

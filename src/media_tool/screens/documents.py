@@ -1,0 +1,1234 @@
+"""Documents: the fourth real engine screen.
+
+The layout follows Images, Video and Audio (head, canvas, inspector, run bar).
+The legacy Documents form swapped whole field groups per task; this screen keeps
+every control mounted and hides only what the current task cannot use, so a
+draft survives changing task and changing back.
+
+Two engine-only rules are applied at the planning boundary instead of editing
+the visible controls, exactly as the legacy form's ``options()`` did:
+
+* metadata and password policies fall back to "keep" for tasks that produce a
+  PDF from something else (images, renders, text, OCR, Office), because the
+  planner rejects those combinations;
+* merge order is the input table's order, so the forms never need a separate
+  reorder dialog while the tab keeps the order the user arranged.
+
+Passwords never enter the session settings. The fields remember a random
+handle from ``private_values``; only that handle is stored, and the field is
+blank after a rebuild (the handle still resolves for this process). A saved tab
+whose handle expired fails validation with the engine's own "re-enter the
+password" message.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLineEdit,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..design.primitives import (
+    Button,
+    Chip,
+    IconButton,
+    SelectField,
+    SwitchRow,
+    TextAreaField,
+    TextField,
+    label,
+)
+from ..design.shell import DropZone, FileTable, Inspector, RunBar
+from ..design.tokens import SIZES
+from ..private_values import forget, remember
+from .base import (
+    DOCUMENT_FILTER,
+    IMAGE_SUFFIXES,
+    OFFICE_SUFFIXES,
+    PlanTask,
+    ordered_selection,
+    readable_size,
+    without_ui_keys,
+)
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from ..sessions.window import SessionView
+
+
+DEFAULTS: dict[str, Any] = {
+    "destination": "",
+    "extension": "pdf",
+    "document_task": "merge",
+    "collision": "unique",
+    "document_pages": "",
+    "document_split_mode": "pages",
+    "document_ranges": "",
+    "document_rotation": 90,
+    "document_dpi": 150,
+    "document_quality": 85,
+    "document_paper": "a4",
+    "document_margin": 10.0,
+    "document_metadata_mode": "keep",
+    "document_title": "",
+    "document_author": "",
+    "document_subject": "",
+    "document_keywords": "",
+    "document_protection": "keep",
+    "document_input_secret": "",
+    "document_output_secret": "",
+    "document_downsample": False,
+    "document_compression": "lossless",
+    "document_image_dpi": 150,
+    "document_language": "eng",
+    "keep_originals": True,
+}
+
+TASKS = ("merge", "split", "extract", "reorder", "remove", "rotate",
+         "images_pdf", "render", "text", "optimize", "metadata", "protect",
+         "ocr", "office")
+TASK_LABELS = (
+    "Merge PDFs",
+    "Split a PDF",
+    "Extract pages",
+    "Reorder pages",
+    "Remove pages",
+    "Rotate pages",
+    "Images to PDF",
+    "PDF to images",
+    "Extract text",
+    "Optimize PDF",
+    "Edit metadata",
+    "Password / protect",
+    "OCR to searchable PDF",
+    "Office to PDF",
+)
+TASK_CRUMBS = (
+    "Merge", "Split", "Extract", "Reorder", "Remove", "Rotate", "Images to PDF",
+    "PDF to images", "Extract text", "Optimize", "Metadata", "Protect", "OCR",
+    "Office to PDF",
+)
+TASK_VERBS = (
+    "merge", "split", "extract", "reorder", "remove", "rotate", "PDF", "render",
+    "text", "optimize", "metadata", "protect", "OCR", "convert",
+)
+TASK_INDEX = {task: index for index, task in enumerate(TASKS)}
+
+FORMAT_BY_TASK: dict[str, tuple[str, ...]] = {
+    "render": ("png", "jpg"),
+    "text": ("txt",),
+    "ocr": ("pdf", "txt"),
+}
+OTHER_FORMATS = ("pdf",)
+EXT_LABELS = {"pdf": "PDF", "png": "PNG", "jpg": "JPEG", "txt": "TXT"}
+
+SPLIT_MODES = ("pages", "ranges")
+SPLIT_LABELS = ("One file per page", "One file per range")
+ROTATIONS = (90, 180, 270)
+ROTATION_LABELS = ("90° clockwise", "180°", "270° clockwise")
+PAPERS = ("a4", "letter", "image")
+PAPER_LABELS = ("A4", "Letter", "Image size at DPI")
+METADATA_MODES = ("keep", "edit", "remove")
+METADATA_LABELS = (
+    "Keep supported fields",
+    "Edit supplied fields",
+    "Remove fields and XMP",
+)
+PROTECTIONS = ("keep", "set", "remove")
+PROTECTION_LABELS = (
+    "Keep input protection",
+    "Set / change password",
+    "Remove password",
+)
+COMPRESSIONS = ("lossless", "jpeg")
+COMPRESSION_LABELS = ("Lossless cleanup", "Compress images (JPEG)")
+METADATA_FIELDS = (
+    ("title", "Title"),
+    ("author", "Author"),
+    ("subject", "Subject"),
+    ("keywords", "Keywords"),
+)
+# Tasks whose frozen spec describes every source page, so a page count learned
+# from one plan is really the file's length rather than a selected subset.
+WHOLE_PAGE_TASKS = frozenset({"rotate", "optimize", "metadata", "protect", "text", "ocr"})
+MAX_SHEET_ROWS = 300
+
+
+def _whole(text: str, default: int) -> int:
+    try:
+        return int(str(text).strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def _number(text: str, default: float) -> float:
+    try:
+        return float(str(text).strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def _clamp(value: int, minimum: int, maximum: int) -> int:
+    return max(minimum, min(maximum, value))
+
+
+def _formats_for(task: str) -> tuple[str, ...]:
+    return FORMAT_BY_TASK.get(task, OTHER_FORMATS)
+
+
+class DocumentsScreen(QWidget):
+    def __init__(self, view: "SessionView"):
+        super().__init__()
+        self.view = view
+        self.theme = view.shell.theme
+        self.session = view.state
+        self.settings = dict(DEFAULTS)
+        self.settings.update({key: value for key, value in self.session.settings.items()
+                              if key in DEFAULTS or key == "_selection_known"})
+        selected = set(self.session.selected)
+        if not selected and not self.settings.get("_selection_known"):
+            selected = set(self.session.inputs)
+        self._selected = selected
+        self._pages: dict[str, str] = {}
+        self._secret_tokens = {
+            "input": str(self.settings.get("document_input_secret", "")),
+            "output": str(self.settings.get("document_output_secret", "")),
+        }
+        self._plan: Any = None
+        self._plan_task: PlanTask | None = None
+        self._planning_options: tuple[str, str] = ("merge", "")
+        self._start_when_planned = False
+        self._updating = True
+        self._format_options = _formats_for(
+            str(self.settings.get("document_task", "merge")))
+        self._build()
+        self._updating = False
+        self._sync_controls()
+        self.settings.update(self._ui_settings())
+        self._refresh()
+
+    # -- construction ----------------------------------------------------
+    def _build(self) -> None:
+        self.setObjectName("DocumentsScreen")
+        self.setAcceptDrops(True)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        column.addWidget(self._head())
+        column.addWidget(self._body(), 1)
+        self.runbar = RunBar(
+            self.theme,
+            summary=self._summary(),
+            estimate=self._estimate(),
+            primary="Start merge",
+            secondary=None,
+        )
+        self.runbar.primary.clicked.connect(self.start)
+        column.addWidget(self.runbar)
+
+    def _head(self) -> QWidget:
+        head = QFrame()
+        head.setObjectName("SessionHead")
+        head.setFixedHeight(SIZES["session_head"])
+        self._head_frame = head
+        row = QHBoxLayout(head)
+        row.setContentsMargins(18, 0, 18, 0)
+        row.setSpacing(12)
+        row.addWidget(label("Documents", size=13, color=self.theme.text_3, name="Crumb"))
+        row.addWidget(label("/", size=13, color=self.theme.text_3, name="CrumbSep"))
+        self.mode_crumb = label("Merge", size=14.5, weight=600, color=self.theme.text,
+                                name="CrumbStrong")
+        row.addWidget(self.mode_crumb)
+        row.addStretch(1)
+        self.files_chip = Chip(self.theme, "0 files", num="0 B", icon="sliders")
+        row.addWidget(self.files_chip)
+        self.preview_button = Button(self.theme, "Preview plan", icon="eye")
+        self.preview_button.clicked.connect(self.preview)
+        row.addWidget(self.preview_button)
+        return head
+
+    def _body(self) -> QWidget:
+        body = QWidget()
+        row = QHBoxLayout(body)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        row.addWidget(self._canvas(), 1)
+        self.inspector = self._inspector()
+        row.addWidget(self.inspector)
+        return body
+
+    def _canvas(self) -> QWidget:
+        canvas = QWidget()
+        column = QVBoxLayout(canvas)
+        column.setContentsMargins(16, 14, 16, 0)
+        column.setSpacing(10)
+        self._canvas_column = column
+
+        self.drop_zone = DropZone(
+            self.theme,
+            "Drop PDFs, Office files or images",
+            "or browse — PDF, Office, images · folders are scanned",
+            (
+                Button(self.theme, "Add files", icon="plus"),
+                IconButton(self.theme, "folder", box=32, tooltip="Add folder"),
+            ),
+        )
+        add_button = self.drop_zone.findChildren(Button)
+        if add_button:
+            add_button[0].clicked.connect(self.add_files)
+        folder_button = self.drop_zone.findChildren(IconButton)
+        if folder_button:
+            folder_button[0].clicked.connect(self.add_folder)
+        column.addWidget(self.drop_zone)
+
+        list_head = QWidget()
+        head_row = QHBoxLayout(list_head)
+        head_row.setContentsMargins(0, 0, 0, 0)
+        head_row.setSpacing(8)
+        head_row.addWidget(label("INPUTS", size=11, weight=700, name="ListTitle",
+                                 color=self.theme.text_3, spacing=0.6))
+        self.selected_chip = Chip(self.theme, "selected", num="0", accent=True, num_first=True)
+        head_row.addWidget(self.selected_chip)
+        head_row.addStretch(1)
+        self.mode_chip = Chip(self.theme, "PDF · Merge", icon="sliders")
+        head_row.addWidget(self.mode_chip)
+        list_head.setFixedHeight(30)
+        column.addWidget(list_head)
+
+        self.table = FileTable(self.theme, ("File", "Size", "Pages"), ())
+        column.addWidget(self.table, 1)
+
+        foot = QWidget()
+        foot_row = QHBoxLayout(foot)
+        foot_row.setContentsMargins(2, 8, 2, 12)
+        foot_row.setSpacing(4)
+        self.ready_label = label("0", size=11.5, weight=600, name="ListFootStrong",
+                                 color=self.theme.text_2)
+        foot_row.addWidget(self.ready_label)
+        foot_row.addWidget(label("ready", size=11.5, name="ListFoot",
+                                 color=self.theme.text_3))
+        foot_row.addSpacing(6)
+        self.separator_label = label("·", size=11.5, name="ListFoot", color=self.theme.text_3)
+        foot_row.addWidget(self.separator_label)
+        foot_row.addSpacing(6)
+        self.attention_label = label("", size=11.5, name="ListFootWarn", color=self.theme.warn)
+        foot_row.addWidget(self.attention_label)
+        foot_row.addStretch(1)
+        foot_row.addWidget(label("Output →", size=11.5, name="ListFoot", color=self.theme.text_3))
+        self.output_label = label("", size=11.5, mono=True, name="MonoValue",
+                                  color=self.theme.text_2)
+        foot_row.addWidget(self.output_label)
+        column.addWidget(foot)
+        return canvas
+
+    def _inspector(self) -> Inspector:
+        inspector = Inspector(self.theme)
+        inspector.reset_button.clicked.connect(self.reset)
+
+        task = inspector.add_group("Task")
+        action = str(self.settings.get("document_task", "merge"))
+        self.action_select = SelectField(
+            self.theme, "Action", TASK_LABELS,
+            index=TASK_INDEX.get(action, 0))
+        self.action_select.select.currentIndexChanged.connect(self._action_changed)
+        task.add(self.action_select)
+
+        extension = str(self.settings.get("extension", "pdf"))
+        index = (self._format_options.index(extension)
+                 if extension in self._format_options else 0)
+        self.format_select = SelectField(
+            self.theme, "Format",
+            tuple(EXT_LABELS[value] for value in self._format_options),
+            hint="output", index=index)
+        self.format_select.select.currentIndexChanged.connect(self._format_changed)
+        task.add(self.format_select)
+        self.office_note = label(
+            "Requires an installed LibreOffice. Fonts and page layout can differ.",
+            size=10.5, color=self.theme.text_3, wrap=True)
+        task.add(self.office_note)
+
+        pages = inspector.add_group("Pages")
+        self.pages_group = pages
+        self.pages = TextField(
+            self.theme, "Pages",
+            value=str(self.settings.get("document_pages", "")), mono=True)
+        self.pages.edit.setPlaceholderText("All pages; e.g. 1, 3-5")
+        self.pages.edit.textChanged.connect(self._changed)
+        pages.add(self.pages)
+
+        split = str(self.settings.get("document_split_mode", "pages"))
+        self.split_mode = SelectField(
+            self.theme, "Split mode", SPLIT_LABELS,
+            index=SPLIT_MODES.index(split) if split in SPLIT_MODES else 0)
+        self.split_mode.select.currentIndexChanged.connect(self._split_changed)
+        pages.add(self.split_mode)
+
+        self.ranges = TextAreaField(
+            self.theme, "Page ranges (one per line)",
+            value=str(self.settings.get("document_ranges", "")),
+            placeholder="1-3\n4-6")
+        self.ranges.edit.textChanged.connect(self._changed)
+        pages.add(self.ranges)
+
+        rotation = _whole(str(self.settings.get("document_rotation", 90)), 90)
+        self.rotation = SelectField(
+            self.theme, "Rotation", ROTATION_LABELS,
+            index=(ROTATIONS.index(rotation) if rotation in ROTATIONS else 0))
+        self.rotation.select.currentIndexChanged.connect(self._changed)
+        pages.add(self.rotation)
+
+        self.dpi = TextField(
+            self.theme, "Resolution",
+            value=f"{_whole(str(self.settings.get('document_dpi', 150)), 150):g}",
+            mono=True, suffix="DPI")
+        self.dpi.edit.textChanged.connect(self._changed)
+        pages.add(self.dpi)
+
+        self.quality = TextField(
+            self.theme, "JPEG quality",
+            value=f"{_whole(str(self.settings.get('document_quality', 85)), 85):g}",
+            mono=True, suffix="%")
+        self.quality.edit.textChanged.connect(self._changed)
+        pages.add(self.quality)
+
+        paper = str(self.settings.get("document_paper", "a4"))
+        self.paper = SelectField(
+            self.theme, "Page size", PAPER_LABELS,
+            index=PAPERS.index(paper) if paper in PAPERS else 0)
+        self.paper.select.currentIndexChanged.connect(self._changed)
+        pages.add(self.paper)
+
+        self.margin = TextField(
+            self.theme, "Margins",
+            value=f"{_number(str(self.settings.get('document_margin', 10)), 10):g}",
+            mono=True, suffix="mm")
+        self.margin.edit.textChanged.connect(self._changed)
+        pages.add(self.margin, gap=2)
+
+        metadata = inspector.add_group("Metadata")
+        self.metadata_group = metadata
+        metadata_mode = str(self.settings.get("document_metadata_mode", "keep"))
+        self.metadata_mode = SelectField(
+            self.theme, "Fields", METADATA_LABELS,
+            index=(METADATA_MODES.index(metadata_mode)
+                   if metadata_mode in METADATA_MODES else 0))
+        self.metadata_mode.select.currentIndexChanged.connect(self._metadata_changed)
+        metadata.add(self.metadata_mode)
+        self.metadata_fields: dict[str, TextField] = {}
+        for key, title in METADATA_FIELDS:
+            field = TextField(
+                self.theme, title,
+                value=str(self.settings.get(f"document_{key}", "")))
+            field.edit.setPlaceholderText("Keep existing if blank")
+            field.edit.textChanged.connect(self._changed)
+            self.metadata_fields[key] = field
+            metadata.add(field, gap=6)
+
+        security = inspector.add_group("Security")
+        self.security_group = security
+        self.input_password = TextField(
+            self.theme, "Input password",
+            value="", mono=True)
+        self.input_password.edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.input_password.edit.setPlaceholderText("If the input PDF is protected")
+        self.input_password.edit.textChanged.connect(
+            lambda *_: self._secret_changed("input"))
+        self.input_password.edit.textEdited.connect(
+            lambda *_: self._secret_cleared("input"))
+        security.add(self.input_password)
+
+        protection = str(self.settings.get("document_protection", "keep"))
+        self.protection = SelectField(
+            self.theme, "Protection", PROTECTION_LABELS,
+            index=PROTECTIONS.index(protection) if protection in PROTECTIONS else 0)
+        self.protection.select.currentIndexChanged.connect(self._protection_changed)
+        security.add(self.protection)
+
+        self.output_password = TextField(
+            self.theme, "New password",
+            value="", mono=True)
+        self.output_password.edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.output_password.edit.textChanged.connect(
+            lambda *_: self._secret_changed("output"))
+        self.output_password.edit.textEdited.connect(
+            lambda *_: self._secret_cleared("output"))
+        security.add(self.output_password)
+
+        self.confirm = TextField(
+            self.theme, "Confirm new password",
+            value="", mono=True)
+        self.confirm.edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.confirm.edit.textChanged.connect(self._confirm_changed)
+        security.add(self.confirm)
+
+        self.show_password = SwitchRow(
+            self.theme, "Show password", checked=False,
+            on_change=self._show_password)
+        security.add(self.show_password, gap=2)
+        self.password_note = label("", size=10.5, color=self.theme.warn, wrap=True)
+        security.add(self.password_note, gap=2)
+
+        optimize = inspector.add_group("Optimize")
+        self.optimize_group = optimize
+        compression = str(self.settings.get("document_compression", "lossless"))
+        self.compression = SelectField(
+            self.theme, "Compression", COMPRESSION_LABELS,
+            index=(COMPRESSIONS.index(compression)
+                   if compression in COMPRESSIONS else 0))
+        self.compression.select.currentIndexChanged.connect(self._compress_changed)
+        optimize.add(self.compression)
+        self.downsample = SwitchRow(
+            self.theme, "Downsample large images",
+            note="Optional quality trade-off; transparent images are preserved",
+            checked=bool(self.settings.get("document_downsample", False)))
+        self.downsample.switch.toggled.connect(self._compress_changed)
+        optimize.add(self.downsample, gap=8)
+        self.image_dpi = TextField(
+            self.theme, "Image limit",
+            value=f"{_whole(str(self.settings.get('document_image_dpi', 150)), 150):g}",
+            mono=True, suffix="DPI")
+        self.image_dpi.edit.textChanged.connect(self._changed)
+        optimize.add(self.image_dpi)
+
+        ocr = inspector.add_group("OCR")
+        self.ocr_group = ocr
+        self.language = TextField(
+            self.theme, "Languages",
+            value=str(self.settings.get("document_language", "eng")), mono=True)
+        self.language.edit.setPlaceholderText("eng or eng+hin")
+        self.language.edit.textChanged.connect(self._changed)
+        ocr.add(self.language)
+        ocr.add(label(
+            "Requires installed Tesseract and the selected language packs. "
+            "Searchable PDF keeps page images; TXT is text only.",
+            size=10.5, color=self.theme.text_3, wrap=True))
+
+        output = inspector.add_group("Output")
+        self.destination = TextField(
+            self.theme, "Destination", value=str(self.settings.get("destination", "")),
+            mono=True)
+        self.destination.edit.setPlaceholderText("Beside each source")
+        self.destination.edit.textChanged.connect(self._changed)
+        output.add(self.destination)
+        browse = Button(self.theme, "Browse folder…", variant="ghost", small=True)
+        browse.clicked.connect(self.browse_destination)
+        output.add(browse)
+        self.keep_originals = SwitchRow(
+            self.theme, "Keep originals",
+            note="Document operations never overwrite a source",
+            checked=True)
+        self.keep_originals.setEnabled(False)
+        output.add(self.keep_originals, gap=0)
+        self.unique = SwitchRow(
+            self.theme, "Unique name on conflict",
+            note="Never overwrite an existing file",
+            checked=str(self.settings.get("collision", "unique")) == "unique")
+        self.unique.switch.toggled.connect(self._changed)
+        output.add(self.unique, gap=2)
+
+        inspector.finish(
+            f'<b style="color:{self.theme.text_2}">Runs in this tab.</b> '
+            "Each tab has its own document lane — start as many as you need."
+        )
+        return inspector
+
+    # -- state -----------------------------------------------------------
+    def _choice(self, select, values: tuple[str, ...]) -> str:
+        return values[_clamp(select.select.currentIndex(), 0, len(values) - 1)]
+
+    def _action(self) -> str:
+        return TASKS[_clamp(self.action_select.select.currentIndex(), 0, len(TASKS) - 1)]
+
+    def _format(self) -> str:
+        return self._format_options[
+            _clamp(self.format_select.select.currentIndex(), 0,
+                   len(self._format_options) - 1)]
+
+    def _paths(self) -> tuple[str, ...]:
+        return tuple(self.session.inputs)
+
+    def _plan_paths(self) -> tuple[str, ...]:
+        return tuple(path for path in self._paths() if path in self._selected)
+
+    def _supported(self, path: str) -> bool:
+        suffix = Path(path).suffix.casefold()
+        task = self._action() if hasattr(self, "action_select") else "merge"
+        if task == "images_pdf":
+            return suffix in IMAGE_SUFFIXES
+        if task == "office":
+            return suffix in OFFICE_SUFFIXES
+        if task == "ocr":
+            return suffix == ".pdf" or suffix in IMAGE_SUFFIXES
+        return suffix == ".pdf"
+
+    @staticmethod
+    def _requirement(task: str) -> str:
+        if task == "images_pdf":
+            return "image"
+        if task == "office":
+            return "Office file"
+        if task == "ocr":
+            return "PDF or image"
+        return "PDF"
+
+    def _ui_settings(self) -> dict[str, Any]:
+        rotation = ROTATIONS[_clamp(self.rotation.select.currentIndex(), 0,
+                                    len(ROTATIONS) - 1)]
+        fields = {f"document_{key}": field.edit.text().strip()
+                  for key, field in self.metadata_fields.items()}
+        return {
+            "destination": self.destination.edit.text().strip(),
+            "extension": self._format(),
+            "document_task": self._action(),
+            "collision": "unique" if self.unique.switch.isChecked() else "skip",
+            "document_pages": self.pages.edit.text().strip(),
+            "document_split_mode": self._choice(self.split_mode, SPLIT_MODES),
+            "document_ranges": self.ranges.edit.toPlainText().strip(),
+            "document_rotation": rotation,
+            "document_dpi": _clamp(_whole(self.dpi.edit.text(), 150), 36, 600),
+            "document_quality": _clamp(_whole(self.quality.edit.text(), 85), 1, 100),
+            "document_paper": self._choice(self.paper, PAPERS),
+            "document_margin": max(0.0, min(50.0, _number(self.margin.edit.text(), 10.0))),
+            "document_metadata_mode": self._choice(self.metadata_mode, METADATA_MODES),
+            **fields,
+            "document_protection": self._choice(self.protection, PROTECTIONS),
+            "document_input_secret": self._secret_tokens.get("input", ""),
+            "document_output_secret": self._secret_tokens.get("output", ""),
+            "document_downsample": self.downsample.switch.isChecked(),
+            "document_compression": self._choice(self.compression, COMPRESSIONS),
+            "document_image_dpi": _clamp(_whole(self.image_dpi.edit.text(), 150), 36, 300),
+            "document_language": self.language.edit.text().strip() or "eng",
+            "keep_originals": True,
+        }
+
+    def _engine_settings(self) -> dict[str, Any]:
+        """The draft as the planner may see it.
+
+        The visible controls keep every choice, so switching Metadata → Merge →
+        Metadata restores the form exactly. Only the copy sent to the engine is
+        reduced to the combinations the Documents planner accepts.
+        """
+        values = self._ui_settings()
+        task = values["document_task"]
+        if task not in ("metadata", "optimize", "protect"):
+            values["document_metadata_mode"] = "keep"
+        if task != "protect":
+            values["document_protection"] = "keep"
+        if values["document_protection"] != "set":
+            values["document_output_secret"] = ""
+        if task in ("merge", "images_pdf"):
+            values["document_order"] = self._plan_paths()
+        return values
+
+    def _remember(self, **changes: Any) -> None:
+        self.view.remember(**changes)
+        self.session = self.view.state
+
+    def _selection(self) -> tuple[str, ...]:
+        return ordered_selection(self._selected, self.view.state.inputs)
+
+    def _sync_settings(self) -> None:
+        self.settings.update(self._ui_settings())
+        self.settings["_selection_known"] = True
+        self._remember(settings=dict(self.settings), selected=self._selection())
+
+    def _changed(self, *_args) -> None:
+        if self._updating or not hasattr(self, "destination"):
+            return
+        self._sync_settings()
+        self._update_summary()
+
+    # -- secrets ---------------------------------------------------------
+    def _secret_field(self, kind: str) -> TextField:
+        return self.input_password if kind == "input" else self.output_password
+
+    def _secret_changed(self, kind: str) -> None:
+        field = self._secret_field(kind)
+        if not hasattr(field, "edit"):
+            return
+        text = field.edit.text()
+        if text:
+            self._secret_tokens[kind] = remember(
+                text, self._secret_tokens.get(kind) or None)
+        if self._updating or not hasattr(self, "destination"):
+            return
+        self._sync_controls()
+        self._changed()
+
+    def _secret_cleared(self, kind: str) -> None:
+        field = self._secret_field(kind)
+        if hasattr(field, "edit") and not field.edit.text():
+            token = self._secret_tokens.get(kind) or ""
+            if token:
+                forget(token)
+            self._secret_tokens[kind] = ""
+
+    def _show_password(self, visible: bool) -> None:
+        mode = QLineEdit.EchoMode.Normal if visible else QLineEdit.EchoMode.Password
+        self.output_password.edit.setEchoMode(mode)
+        self.confirm.edit.setEchoMode(mode)
+        if not self._updating:
+            self._sync_controls()
+
+    def _password_problem(self) -> str:
+        if not hasattr(self, "protection"):
+            return ""
+        if self._action() != "protect":
+            return ""
+        if self._choice(self.protection, PROTECTIONS) != "set":
+            return ""
+        text = self.output_password.edit.text()
+        if not text and not self._secret_tokens.get("output"):
+            return "Enter a new PDF password."
+        if (not self.show_password.switch.isChecked() and text
+                and text != self.confirm.edit.text()):
+            return "New password and confirmation do not match."
+        return ""
+
+    # -- control coupling ------------------------------------------------
+    def _sync_format(self) -> None:
+        allowed = _formats_for(self._action())
+        if allowed == self._format_options:
+            return
+        current = self._format()
+        combo = self.format_select.select
+        blocked = combo.blockSignals(True)
+        try:
+            combo.clear()
+            combo.addItems([EXT_LABELS[value] for value in allowed])
+        finally:
+            combo.blockSignals(blocked)
+        self._format_options = allowed
+        index = allowed.index(current) if current in allowed else 0
+        blocked = combo.blockSignals(True)
+        try:
+            combo.setCurrentIndex(index)
+        finally:
+            combo.blockSignals(blocked)
+
+    def _action_changed(self, *_args) -> None:
+        if self._updating:
+            return
+        self._sync_controls()
+        self._changed()
+        # Support changes with the task (a merge needs PDFs; images-to-PDF
+        # needs images), so the rows and the ready/attention counts follow.
+        self._refresh()
+
+    def _format_changed(self, *_args) -> None:
+        if self._updating:
+            return
+        self._sync_controls()
+        self._changed()
+
+    def _split_changed(self, *_args) -> None:
+        if self._updating:
+            return
+        self._sync_controls()
+        self._changed()
+
+    def _metadata_changed(self, *_args) -> None:
+        if self._updating:
+            return
+        self._sync_controls()
+        self._changed()
+
+    def _protection_changed(self, *_args) -> None:
+        if self._updating:
+            return
+        self._sync_controls()
+        self._changed()
+
+    def _confirm_changed(self, *_args) -> None:
+        if self._updating:
+            return
+        self._sync_controls()
+        self._changed()
+
+    def _compress_changed(self, *_args) -> None:
+        if self._updating:
+            return
+        self._sync_controls()
+        self._changed()
+
+    def _sync_controls(self) -> None:
+        if not hasattr(self, "action_select"):
+            return
+        task = self._action()
+        self._sync_format()
+        extension = self._format()
+
+        split_mode = self._choice(self.split_mode, SPLIT_MODES)
+        ranges = task == "split" and split_mode == "ranges"
+        compression = self._choice(self.compression, COMPRESSIONS)
+        downsample = self.downsample.switch.isChecked()
+        quality_visible = (task in ("images_pdf", "render")
+                           or (task == "optimize"
+                               and (compression == "jpeg" or downsample)))
+
+        page_visible = {
+            "pages": task not in ("images_pdf", "office") and not ranges,
+            "split_mode": task == "split",
+            "ranges": ranges,
+            "rotation": task == "rotate",
+            "dpi": task in ("render", "images_pdf", "ocr"),
+            "quality": quality_visible,
+            "paper": task == "images_pdf",
+            "margin": task == "images_pdf",
+        }
+        for name, visible in page_visible.items():
+            getattr(self, name).setVisible(visible)
+        self.pages_group.setVisible(any(page_visible.values()))
+
+        metadata_visible = task in ("metadata", "optimize", "protect")
+        self.metadata_group.setVisible(metadata_visible)
+        editing = self._choice(self.metadata_mode, METADATA_MODES) == "edit"
+        for field in self.metadata_fields.values():
+            field.setVisible(editing)
+
+        self.security_group.setVisible(task not in ("images_pdf", "office"))
+        protecting = self._choice(self.protection, PROTECTIONS)
+        self.protection.setVisible(task == "protect")
+        setting_password = task == "protect" and protecting == "set"
+        showing = self.show_password.switch.isChecked()
+        self.output_password.setVisible(setting_password)
+        self.show_password.setVisible(setting_password)
+        self.confirm.setVisible(setting_password and not showing)
+        problem = self._password_problem()
+        self.password_note.setText(problem)
+        self.password_note.setVisible(bool(problem))
+
+        self.optimize_group.setVisible(task == "optimize")
+        self.image_dpi.setVisible(downsample)
+
+        self.ocr_group.setVisible(task == "ocr")
+        self.office_note.setVisible(task == "office")
+
+        self.mode_crumb.setText(TASK_CRUMBS[TASK_INDEX[task]])
+        self.mode_chip.set_values(
+            f"{EXT_LABELS[extension]} · {TASK_CRUMBS[TASK_INDEX[task]]}")
+        self.runbar.primary.setText(f"Start {TASK_VERBS[TASK_INDEX[task]]}")
+
+    # -- rows ------------------------------------------------------------
+    def _refresh(self) -> None:
+        paths = self._paths()
+        self._shown = paths
+        known = set(paths)
+        self._selected &= known
+        rows = []
+        ready = issues = 0
+        total = 0
+        requirement = self._requirement(self._action())
+        for path in paths:
+            item = Path(path)
+            try:
+                size = item.stat().st_size
+                exists = True
+            except OSError:
+                size = 0
+                exists = False
+            total += size
+            supported = exists and self._supported(path)
+            if supported:
+                ready += 1
+            else:
+                issues += 1
+            note = "" if supported else (
+                "· missing" if not exists else f"· needs {requirement}")
+            rows.append(dict(
+                name=item.name or path,
+                extension=(item.suffix.lstrip(".") or "file")[:5],
+                size=readable_size(size) if exists else "—",
+                detail=self._pages.get(str(Path(path)), "—"),
+                selected=path in self._selected,
+                note=note,
+                on_remove=lambda _checked=False, value=path: self.remove(value),
+                on_toggle=lambda value, key=path: self.toggle(key, value),
+            ))
+        self.table.set_rows(rows)
+        self.files_chip.set_values(f"{len(paths)} files", readable_size(total))
+        self.selected_chip.set_values(num=str(len(self._selected)))
+        self.ready_label.setText(str(ready))
+        if not paths:
+            self.attention_label.setText("add documents to begin")
+        else:
+            self.attention_label.setText(
+                f"{issues} need attention" if issues else "all supported")
+        self.separator_label.setVisible(bool(issues))
+        self.output_label.setText(self.settings.get("destination") or "Beside each source")
+        self._update_summary()
+
+    def _summary(self) -> tuple[tuple[str, str], ...]:
+        count = len(self._selected)
+        settings = self._ui_settings() if hasattr(self, "destination") else self.settings
+        extension = str(settings.get("extension", "pdf"))
+        task = str(settings.get("document_task", "merge"))
+        index = TASK_INDEX.get(task, 0)
+        detail = f"{EXT_LABELS.get(extension, 'PDF')} · {TASK_CRUMBS[index]}"
+        if task == "optimize":
+            compression = str(settings.get("document_compression", "lossless"))
+            detail += " · JPEG" if compression == "jpeg" else " · lossless"
+        elif task == "render":
+            detail += f" · {int(settings.get('document_dpi', 150))} DPI"
+        elif task == "images_pdf":
+            paper = str(settings.get("document_paper", "a4"))
+            detail += f" · {PAPER_LABELS[PAPERS.index(paper)]}"
+        elif task == "ocr":
+            detail += f" · {settings.get('document_language', 'eng')}"
+        elif task == "rotate":
+            detail += f" · {int(settings.get('document_rotation', 90))}°"
+        elif task == "protect":
+            protection = str(settings.get("document_protection", "keep"))
+            detail += f" · {protection}"
+        return (
+            (f"{count} file{'s' if count != 1 else ''}", "strong"),
+            ("→", "sep"),
+            (detail, "normal"),
+            ("·", "sep"),
+            ("keep originals", "normal"),
+        )
+
+    def _estimate(self) -> str:
+        total = 0
+        for path in self._plan_paths():
+            try:
+                total += Path(path).stat().st_size
+            except OSError:
+                pass
+        return f"{readable_size(total)} in" if total else "nothing selected"
+
+    def _update_summary(self) -> None:
+        if hasattr(self, "runbar"):
+            self.runbar.set_summary(self._summary(), self._estimate())
+
+    def toggle(self, path: str, selected: bool) -> None:
+        if selected:
+            self._selected.add(path)
+        else:
+            self._selected.discard(path)
+        self.settings["_selection_known"] = True
+        self._remember(selected=self._selection(), settings=dict(self.settings))
+        self._refresh()
+
+    def remove(self, path: str) -> None:
+        self._selected.discard(path)
+        self.settings["_selection_known"] = True
+        self.view.remove_inputs((path,), selected=self._selection(),
+                                settings=dict(self.settings))
+        self.session = self.view.state
+        self._refresh()
+
+    # -- inputs ----------------------------------------------------------
+    def add_files(self) -> None:
+        paths, _filter = QFileDialog.getOpenFileNames(
+            self, "Add documents", "", DOCUMENT_FILTER)
+        if paths:
+            self._add(paths)
+
+    def add_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Add a folder of documents")
+        if folder:
+            self._add([folder])
+
+    def _add(self, paths) -> None:
+        self.view.add_paths(paths)
+        for path in paths:
+            if Path(path).is_file():
+                self._selected.add(path)
+        self.settings["_selection_known"] = True
+        self._remember(selected=self._selection(), settings=dict(self.settings))
+        self._refresh()
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        paths = [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
+        if paths:
+            self._add(paths)
+            event.acceptProposedAction()
+
+    def browse_destination(self) -> None:
+        current = self.destination.edit.text().strip()
+        folder = QFileDialog.getExistingDirectory(self, "Output folder", current)
+        if folder:
+            self.destination.edit.setText(folder)
+
+    def refresh(self) -> None:
+        """Called when another part of the session (a scan) changed the inputs."""
+        self.session = self.view.state
+        paths = tuple(self.session.inputs)
+        if paths != getattr(self, "_shown", ()):
+            previous = set(getattr(self, "_shown", ()))
+            if not (previous - set(paths)):
+                self._selected.update(path for path in paths if path not in previous)
+            self._selected &= set(paths)
+            self._refresh()
+
+    # -- planning --------------------------------------------------------
+    def _engine(self):
+        loader = getattr(self.view.shell, "engine_loader", None)
+        if loader is None:
+            self.view.notify(
+                "Documents engine unavailable",
+                "This window was started without an engine registry. Launch Media Tool "
+                "normally to process documents.",
+            )
+            return None
+        try:
+            return loader.get("documents")
+        except Exception as error:
+            self.view.notify("Documents engine unavailable", str(error))
+            return None
+
+    def _busy(self, busy: bool) -> None:
+        self.preview_button.setEnabled(not busy)
+        self.runbar.primary.setEnabled(not busy)
+        if busy:
+            self.runbar.set_summary(self._summary(), "planning…")
+
+    def preview(self, *_args) -> None:
+        self._start_when_planned = False
+        self._plan_now()
+
+    def start(self, *_args) -> None:
+        self._sync_settings()
+        engine = self._engine()
+        if engine is None:
+            return
+        if self._plan is not None and self._plan_matches():
+            self._start_plan(self._plan)
+            return
+        self._start_when_planned = True
+        self._plan_now()
+
+    def _plan_matches(self) -> bool:
+        return getattr(self, "_plan_key", None) == (self._plan_paths(), tuple(sorted(
+            without_ui_keys(self._engine_settings()).items())))
+
+    def _plan_now(self) -> None:
+        if self._plan_task is not None and self._plan_task.isRunning():
+            return
+        paths = self._plan_paths()
+        if not paths:
+            self.view.notify("Nothing to plan",
+                             "Add documents, and keep at least one selected.")
+            return
+        problem = self._password_problem()
+        if problem:
+            self.view.notify("Check the password", problem)
+            return
+        engine = self._engine()
+        if engine is None:
+            return
+        self._sync_settings()
+        self._planning_options = (self._action(), self.pages.edit.text().strip())
+        self._busy(True)
+        task = PlanTask(self.view, engine, paths,
+                        without_ui_keys(self._engine_settings()),
+                        self.view.shell.store.directory)
+        self._plan_task = task
+        task.planned.connect(self._planned)
+        task.failed.connect(self._failed)
+        task.finishedTask.connect(self._task_done)
+        self.view.track(task)
+        task.start()
+
+    def _task_done(self, task) -> None:
+        if task is self._plan_task:
+            self._plan_task = None
+            self._busy(False)
+            self._update_summary()
+
+    def _failed(self, message: str) -> None:
+        self._start_when_planned = False
+        self.view.notify("The plan could not be built", message)
+
+    def _planned(self, plan) -> None:
+        self._plan = plan
+        self._plan_key = (self._plan_paths(), tuple(sorted(
+            without_ui_keys(self._engine_settings()).items())))
+        self._learn_pages(plan)
+        self._refresh()
+        if self._start_when_planned:
+            self._start_when_planned = False
+            self._start_plan(plan)
+            return
+        self._show_plan(plan)
+
+    def _learn_pages(self, plan) -> None:
+        """Fill the Pages column only with counts that describe the source.
+
+        A split/extract/render spec counts one output, not the input, and a
+        merge with a page selection counts the chosen pages. Those stay "—"
+        rather than claiming a wrong length, exactly as Audio treats segments.
+        """
+        task, pages_text = self._planning_options
+        known = set(self._paths())
+        for item in plan.items:
+            data = item.data if isinstance(item.data, dict) else {}
+            spec = data.get("spec")
+            if not isinstance(spec, dict):
+                continue
+            inputs = [entry for entry in spec.get("inputs", ())
+                      if isinstance(entry, dict)]
+            if task in ("merge", "images_pdf"):
+                if task == "merge" and pages_text:
+                    continue
+                for entry in inputs:
+                    source = str(Path(str(entry.get("source", ""))))
+                    if source in known and entry.get("pages"):
+                        self._pages[source] = str(len(entry["pages"]))
+                continue
+            if task not in WHOLE_PAGE_TASKS or pages_text or len(inputs) != 1:
+                continue
+            count = spec.get("page_count")
+            if count:
+                self._pages[str(Path(item.source))] = str(int(count))
+
+    def _specs(self, plan) -> list[dict]:
+        specs = []
+        for item in plan.items:
+            data = item.data if isinstance(item.data, dict) else {}
+            spec = data.get("spec")
+            if isinstance(spec, dict):
+                specs.append(dict(spec))
+        return specs
+
+    def _start_plan(self, plan) -> None:
+        specs = self._specs(plan)
+        if not specs:
+            self._show_plan(plan)
+            return
+        settings = self._ui_settings()
+        extension = str(settings.get("extension", "pdf")).upper()
+        task = TASK_CRUMBS[TASK_INDEX[str(settings.get("document_task", "merge"))]]
+        title = (f"{len(specs)} document{'s' if len(specs) != 1 else ''} → "
+                 f"{extension} {task.lower()}")
+        self.view.start_job(title, "documents", specs)
+        self._remember(plan_summary=plan.summary)
+        self.view.persist()
+        self._plan = None
+        self.view.close_sheet()
+
+    # -- preview sheet ---------------------------------------------------
+    def _show_plan(self, plan) -> None:
+        specs = self._specs(plan)
+        content = self._plan_content(plan)
+        actions = [("Close", self.view.close_sheet, False)]
+        if specs:
+            actions.append((f"Start {len(specs)} output{'s' if len(specs) != 1 else ''}",
+                            lambda: self._start_plan(plan), True))
+        subtitle = (f"{len(specs)} output{'s' if len(specs) != 1 else ''} · "
+                    f"{readable_size(plan.estimated_bytes)} input"
+                    if specs else "Nothing runnable — review the issues")
+        self.view.show_sheet(
+            "Plan preview",
+            subtitle,
+            content,
+            "Nothing has been written yet. The plan is frozen for this run.",
+            actions,
+        )
+
+    def _plan_content(self, plan) -> QWidget:
+        page = QWidget()
+        column = QVBoxLayout(page)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(12)
+        summary = label(plan.summary or "No plan items.", size=12, color=self.theme.text_2)
+        summary.setWordWrap(True)
+        column.addWidget(summary)
+
+        errors = [issue for issue in plan.issues if issue.severity.value == "error"]
+        notes = [issue for issue in plan.issues if issue.severity.value != "error"]
+        if errors:
+            box = QFrame()
+            box.setObjectName("SheetIssueBox")
+            rows = QVBoxLayout(box)
+            rows.setContentsMargins(12, 10, 12, 10)
+            rows.setSpacing(4)
+            for issue in errors[:8]:
+                text = issue.message if not issue.path else f"{issue.path.name}: {issue.message}"
+                line = label(text, size=11.5, color=self.theme.danger, wrap=True)
+                rows.addWidget(line)
+            if len(errors) > 8:
+                rows.addWidget(label(f"… and {len(errors) - 8} more issues", size=11,
+                                     color=self.theme.text_3))
+            column.addWidget(box)
+
+        scroll = QScrollArea()
+        scroll.setObjectName("SheetScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body = QWidget()
+        body.setObjectName("SheetList")
+        rows = QVBoxLayout(body)
+        rows.setContentsMargins(0, 0, 0, 0)
+        rows.setSpacing(0)
+        for item in plan.items[:MAX_SHEET_ROWS]:
+            row = QFrame()
+            row.setObjectName("SheetRow")
+            line = QHBoxLayout(row)
+            line.setContentsMargins(10, 8, 10, 8)
+            line.setSpacing(10)
+            source = label(item.source.name, size=12, color=self.theme.text)
+            source.setMinimumWidth(120)
+            line.addWidget(source, 1)
+            line.addWidget(label("→", size=12, color=self.theme.text_3))
+            target = label(item.target.name, size=12, mono=True, color=self.theme.text_2)
+            target.setMinimumWidth(120)
+            target.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            line.addWidget(target, 1)
+            note = label("planned", size=10.5, color=self.theme.ok)
+            note.setFixedWidth(58)
+            note.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            line.addWidget(note)
+            if item.note:
+                row.setToolTip(item.note)
+            rows.addWidget(row)
+        if len(plan.items) > MAX_SHEET_ROWS:
+            rows.addWidget(label(f"… and {len(plan.items) - MAX_SHEET_ROWS} more outputs",
+                                 size=11, color=self.theme.text_3))
+        rows.addStretch(1)
+        scroll.setWidget(body)
+        column.addWidget(scroll, 1)
+
+        if notes:
+            first = notes[0].message
+            note = label(first, size=11, color=self.theme.text_3, wrap=True)
+            column.addWidget(note)
+        return page
+
+    # -- reset / compact -------------------------------------------------
+    def reset(self) -> None:
+        for token in self._secret_tokens.values():
+            if token:
+                forget(token)
+        self._secret_tokens = {"input": "", "output": ""}
+        self.settings = dict(DEFAULTS)
+        self.settings["_selection_known"] = True
+        self.view.remember(settings=dict(DEFAULTS), selected=self._selection())
+        self.view.rebuild_pane()
+
+    def set_compact(self, compact: bool) -> None:
+        if hasattr(self, "_head_frame"):
+            self._head_frame.setFixedHeight(
+                SIZES["session_head_compact" if compact else "session_head"])
+        if hasattr(self, "drop_zone"):
+            self.drop_zone.set_compact(compact)
+            self.drop_zone.set_subtitle(
+                "or browse — PDF, Office, images" if compact else
+                "or browse — PDF, Office, images · folders are scanned")
+
+    def theme_changed(self, theme) -> None:
+        """The pane is rebuilt on a theme switch; this hook exists for parity."""
+        return None

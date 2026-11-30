@@ -36,6 +36,11 @@ AUDIO_FILTER = (
     "*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.wmv *.flv *.mpg *.mpeg *.ts "
     "*.mts *.m2ts *.3gp *.ogv);;All files (*)"
 )
+OFFICE_SUFFIXES = frozenset({".docx", ".odt", ".xlsx", ".ods", ".pptx", ".odp"})
+DOCUMENT_FILTER = (
+    "PDFs, Office and images (*.pdf *.docx *.odt *.xlsx *.ods *.pptx *.odp "
+    "*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff);;All files (*)"
+)
 
 
 def readable_size(size: int) -> str:

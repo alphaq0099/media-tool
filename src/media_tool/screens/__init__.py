@@ -22,6 +22,10 @@ def make_screen(view: Any):
         from .audio import AudioScreen
 
         return AudioScreen(view)
+    if view.state.engine_id == "documents":
+        from .documents import DocumentsScreen
+
+        return DocumentsScreen(view)
     from .placeholder import PlaceholderScreen
 
     return PlaceholderScreen(view)
