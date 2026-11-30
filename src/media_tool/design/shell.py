@@ -591,11 +591,14 @@ class FileRow(QWidget):
                   align=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
             0, 3,
         )
-        self._remove = IconButton(theme, "x", size=14, box=22)
-        self._remove.setVisible(False)
-        if on_remove:
+        # A row without a remove handler (a folder parent, not an input) must
+        # not show an inert X on hover.
+        self._remove = None
+        if on_remove is not None:
+            self._remove = IconButton(theme, "x", size=14, box=22)
+            self._remove.setVisible(False)
             self._remove.clicked.connect(on_remove)
-        grid.addWidget(self._remove, 0, 4, Qt.AlignmentFlag.AlignCenter)
+            grid.addWidget(self._remove, 0, 4, Qt.AlignmentFlag.AlignCenter)
 
     def set_selected(self, selected: bool) -> None:
         self._selected = bool(selected)
@@ -612,10 +615,12 @@ class FileRow(QWidget):
             self.toggled.emit(self._selected)
 
     def enterEvent(self, event) -> None:  # noqa: N802
-        self._remove.setVisible(True)
+        if self._remove is not None:
+            self._remove.setVisible(True)
 
     def leaveEvent(self, event) -> None:  # noqa: N802
-        self._remove.setVisible(False)
+        if self._remove is not None:
+            self._remove.setVisible(False)
 
 
 class FileTable(QFrame):

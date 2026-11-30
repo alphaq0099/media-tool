@@ -117,7 +117,8 @@ ACCEPTS = {
     "video": frozenset({"Video"}),
     "audio": frozenset({"Audio", "Video"}),
     "documents": frozenset({"Document", "Image"}),
-    "archives": frozenset({"Archive"}),
+    # Archives can take every file kind as well as a whole folder.
+    "archives": None,
     "folders": frozenset({"Folder"}),
 }
 
@@ -153,6 +154,9 @@ class SessionView(QObject):
             status = f"{round(event.progress * 100)}%"
         elif event.kind in ("finished", "failed", "cancelled"):
             status = event.kind
+            # A rename changes this session's own inputs; let the current pane
+            # adopt committed names once, without polling the store.
+            self.changed.emit()
         self.status = status
         self.shell.refresh()
 
@@ -201,6 +205,20 @@ class SessionView(QObject):
                 folders.append(str(path))
             elif path.is_file():
                 files.append(str(path))
+        if self.state.engine_id == "folders":
+            # Folders takes the folder itself as its one root. A recursive scan
+            # would add every descendant folder as an input for no benefit.
+            if folders:
+                self.remember(inputs=(folders[0],))
+                self.persist()
+                if len(folders) > 1:
+                    self.notify("One root per tab",
+                                f"Using {Path(folders[0]).name}; drop another "
+                                "folder to switch roots.")
+            elif files:
+                self.notify("Folders works on folders",
+                            "Drop a folder; its direct children move up one level.")
+            return
         if files:
             self.add_inputs(files, persist=True)
         if folders:

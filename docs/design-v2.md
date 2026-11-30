@@ -142,7 +142,7 @@ AppContext (one per process)
 
 | Kind | Lifecycle | Examples |
 |---|---|---|
-| `batch` | probe → validate → plan → run per item → finish | images, video, audio, documents, archives, rename |
+| `batch` | probe → validate → plan → run per item → finish | images, video, audio, documents, archives, rename, folders |
 | `watcher` | validate → start → events → stop | Live Archive |
 | `tool` | one-shot utility view | dependency check, folder inspector |
 
@@ -255,9 +255,10 @@ import becomes an `EngineLoadError`, never a startup crash.
 
 Rules that keep the wrapper honest:
 
-- Setting names are `PlanRequest` field names for the six batch engines. Tests reject a manifest
-  that invents a setting the planner would ignore. `folders` has its own four settings
-  (`root`, `include_files`, `collision`, `remove_empty`).
+- Setting names are `PlanRequest` field names for the batch engines that share its request
+  (images through rename). Tests reject a manifest that invents a setting the planner would
+  ignore. `folders` has its own four settings (`root`, `include_files`, `collision`,
+  `remove_empty`).
 - Manifest defaults are applied before planning, so `images` defaults to WebP even though
   `PlanRequest` defaults to JPG.
 - A legacy `OperationPlan` maps to a core `Plan`: actionable rows become `PlanItem`s, skipped or
@@ -504,10 +505,10 @@ Any timer that fires while idle is a defect.
 | M0.5 | Style lab: tokens + Images session in Qt + screenshot diff harness — **done**, see 7.5 |
 | M1 | `core/` contracts, `engines/registry.py`, wrap the seven built-in engines, contract tests — **done**, see 5.6 and `tests/test_builtin_adapters.py` |
 | M2 | AppContext, Session, JobLane, TabHost, detach, Activity, single-instance IPC, schema 23 — **done** (Python lane layer), see 9.1 |
-| M3 | New shell: titlebar, rail, Home, run bar, inspector, sheet, palette; Images, Video, Audio and Documents screens — **in progress**, see 9.2 |
+| M3 | New shell: titlebar, rail, Home, run bar, inspector, sheet, palette; Images, Video, Audio, Documents, Archives, Rename and Folders screens — **done**, see 9.2 |
 | M4 | Engine manager, schema forms, script bridge, sample engines |
 | M5 | Live Archive watcher: safety, UI, journal, tray option |
-| M6 | Archives, Rename, Folders; accessibility; performance |
+| M6 | Accessibility; performance |
 | M7 | Full test pass, packaged smoke, measurements, release |
 
 M2 delivers the multi-use feeling before the repaint. The existing `Workspace` stays as a
@@ -555,10 +556,10 @@ until M3 replaces its screens. `--v2` also honours `--theme light`, `--screensho
 
 ### 9.2 M3 engine screens (as built)
 
-M3 replaces the placeholder pane with real screens, engine by engine. This increment covers
-Images, Video, Audio and Documents plus the chrome every screen shares; the other engines keep
-`PlaceholderScreen` until their layout lands, so the shell, lanes and persistence stay exercised
-by every tab.
+M3 replaces the placeholder pane with real screens, engine by engine. This increment covers all
+seven engine screens — Images, Video, Audio, Documents, Archives, Rename and Folders — plus the
+chrome every screen shares. `PlaceholderScreen` remains only as the factory's fallback for an
+engine id that has no layout.
 
 | Module | Responsibility |
 |---|---|
@@ -568,8 +569,11 @@ by every tab.
 | `screens/video.py` | Same shell for Video: container/codec/action, quality or size target, resize, tracks, FFmpeg plan sheet |
 | `screens/audio.py` | Same shell for Audio: task/format/processing, tracks, VBR or bitrate, trim/split/join, fades, levels, tags and cover |
 | `screens/documents.py` | Same shell for Documents: task/format, pages/split/ranges, rotate/DPI/quality/paper, metadata, passwords, optimize and OCR |
+| `screens/archives.py` | Same shell for Archives: format/mode, name, contents rules, compression, encryption and destination |
+| `screens/rename.py` | Same shell for Rename: style, prefix/start/numbering, separators, input pattern, conflicts and in-place preview |
+| `screens/folders.py` | Same shell for Folders: one root, a parent table with entry counts, all/selected scope, loose files, conflicts, empty-parent cleanup and a one-level batch |
 | `screens/home.py` | A tab's start page: this tab's engines, live lane counts, engine cards, drop target |
-| `screens/placeholder.py` | Interim screen for engines that have no layout yet |
+| `screens/placeholder.py` | Fallback screen for an engine id that has no layout |
 | `screens/sheet.py` | In-window sheet (plan preview, engine list, messages) with a theme-aware scrim |
 | `screens/palette.py` | Ctrl+K palette over tabs, engines and actions |
 
@@ -626,7 +630,42 @@ Rules the screens follow:
   Images-to-PDF and image OCR. The Pages column is filled only from whole-page specs (merge
   inputs without a page selection, single-input rotate/optimize/metadata/protect/text/OCR), so a
   split, extract or render subset never claims to be the source's length.
-- `ordered_selection` keeps the stored selection in input order on all four screens. A Python
+- Archives maps onto its manifest: one combined archive or one per input, ZIP/CBZ/7z, a
+  combined archive name, compression level, hidden files/folders, empty folders and exclusion
+  patterns, encryption, and destination/conflict rules. A folder is an archive root rather than
+  a scan request, so dropping or adding a folder keeps the folder itself, exactly as the legacy
+  form did. CBZ hides the encryption group and the empty-folder switch, shows the page-number
+  switch, and is reduced to unencrypted/no-encrypted-names/no-empty-folders in the copy sent to
+  the planner, while the visible draft keeps every choice. The number of files per selected root
+  fills the Contents column from the frozen manifest (entries are counted by their root ordinal),
+  and a descendant already covered by a selected folder stays "—" instead of pretending to be a
+  separate root. Archive passwords follow the same rule as Documents: `private_values` handles
+  live in the view-only `_archive_password_token` key, are stripped before the engine sees the
+  settings, and are exchanged for the archive runner's own handle only when a plan starts. A
+  missing 7-Zip shows a warning when 7z or encryption is chosen; the planner's own error still
+  wins if it is ignored.
+- Rename maps onto its manifest: Sequential prefix, Random names or Clean separators; prefix,
+  start number and digit padding; the replacement separator; an input-only pattern filter; and
+  the conflict policy. The style decides which fields stay visible — sequence shows prefix,
+  start and numbering, random shows the prefix (and an optional stable seed), clean shows only
+  the separator — while the hidden drafts stay in the session, so switching styles restores
+  them. The New name column is filled from the frozen plan preview and stays "—" until then,
+  because only the planner knows about ordering, collisions and skipped inputs. Start enqueues
+  the previewed batch, and when that tab's job reaches a terminal state the screen adopts the
+  committed names as its own inputs and selection without polling; only succeeded items move,
+  so a rolled back or skipped batch leaves the old paths in place. Contents, extension and
+  folder switches are shown disabled rather than omitted, because rename never touches them.
+- Folders is a one-root workspace: the tab holds the folder itself, and the table lists its
+  immediate children as the parents flattening can empty, not as engine inputs. Entry counts
+  come from one directory read; the Moves up column and the run-bar estimate stay "—" until a
+  frozen plan says what actually moves. Unchecking a row in All parent folders switches the
+  scope to Selected folders with every other parent kept, because the click means "exclude this
+  one", not "lose my selection"; re-checking it adds it back in folder order. The root is
+  replaced by choosing or dropping another folder, while a dropped file never replaces it.
+  Start enqueues the previewed batch, and the tab rescans when that job reaches a terminal
+  state, adopting the flattened listing without polling. Contents and same-volume switches are
+  shown disabled, because flattening never rewrites bytes and refuses cross-volume moves.
+- `ordered_selection` keeps the stored selection in input order on all seven screens. A Python
   set has no stable order, so the earlier tuple-of-set writes could reopen a tab with the same
   files ticked in a different order; the selection is now deterministic across restarts.
 - Segmented controls paint the chosen option in the accent with accent ink, exactly like the
@@ -650,7 +689,17 @@ copy-draft preservation, tag/cover drafts across a rebuild, selection/removal an
 MP3/M4A-only copy rule are covered separately. Two real PDFs preview through the Documents
 planner, fill their page counts, merge through the lane and land as a verified PDF; Documents
 task coupling (render/office/images-to-PDF), format lists per task, metadata drafts across a
-rebuild, password-token handling and selection/removal are covered separately.
+rebuild, password-token handling and selection/removal are covered separately. A real folder and
+two files preview through the Archives planner, fill their per-root file counts from the frozen
+manifest, start through the lane and land as a ZIP containing the folder tree and both files;
+format/mode coupling, CBZ page rules, encryption-token handling, drafts across a rebuild and
+selection/removal are covered separately. Two real files preview through the Rename planner
+with sequence names, start through the lane, and both the files on disk and the tab's inputs
+adopt the committed names; style coupling, example names, drafts across a rebuild,
+selection/removal and pattern skipping are covered separately. A real root with two parents
+previews through the Folders planner, starts through the lane, and leaves the entries one
+level up with the emptied parents removed; all/selected scope, root replacement, drafts
+across a rebuild and the sheet's `Parent/entry → entry` labels are covered separately.
 
 Probe shots in `artifacts/m3/`: `video-screen.png` (wide, dark), `video-screen-light.png`,
 `video-screen-narrow.png`, `video-plan.png` (frozen plan sheet), `video-remux.png` and
@@ -658,7 +707,14 @@ Probe shots in `artifacts/m3/`: `video-screen.png` (wide, dark), `video-screen-l
 `audio-plan.png`, `audio-split.png`, `audio-tags.png` and `audio-normalize.png`;
 `documents-screen.png`, `documents-screen-light.png`, `documents-screen-narrow.png`,
 `documents-plan.png`, `documents-sheet.png`, `documents-split.png`, `documents-protect.png`,
-`documents-security.png`, `documents-metadata.png` and `documents-render.png`.
+`documents-security.png`, `documents-metadata.png` and `documents-render.png`;
+`archives-screen.png`, `archives-screen-light.png`, `archives-screen-narrow.png`,
+`archives-plan.png`, `archives-sheet.png`, `archives-cbz.png`, `archives-encrypt.png` and
+`archives-separate.png`; `rename-screen.png`, `rename-screen-light.png`,
+`rename-screen-narrow.png`, `rename-plan.png`, `rename-sheet.png`, `rename-random.png`,
+`rename-clean.png` and `rename-pattern.png`; `folders-screen.png`, `folders-screen-light.png`,
+`folders-screen-narrow.png`, `folders-plan.png`, `folders-sheet.png` and
+`folders-selected.png`.
 
 ### 9.3 Tabs as workspaces (as built)
 
@@ -690,8 +746,8 @@ light/narrow Home.
 
 ## 10. Testing
 
-- Existing pytest suite must stay green at every milestone. Last M3 run: 1179 passed,
-  7 skipped (40:31 on Windows). M2 was 1128 passed.
+- Existing pytest suite must stay green at every milestone. Last M3 run: 1185 passed,
+  7 skipped (55:33 on Windows). M2 was 1128 passed.
 - New: registry contract tests (manifest, discovery, duplicates, broken entries, hash pin) —
   `tests/test_engine_registry.py`.
 - New: style-lab tests — shell geometry at 1440/1024, compact mode, non-blank render, theme
@@ -702,7 +758,7 @@ light/narrow Home.
   grouping, multi-engine tabs, duplicate engines in separate tabs, lanes running side by side,
   cancellation, real job through the shared store, activity counts, tab badge/dot,
   detach/close policy, single-instance forwarding).
-- New: screen tests — `tests/test_screens.py` (42: Images composition, draft persistence across
+- New: screen tests — `tests/test_screens.py` (61: Images composition, draft persistence across
   a pane rebuild, selection/removal, filters, preview→start→outputs end to end, reset defaults,
   Home engine chooser, drop-on-Home routing, per-tab session list; Video composition, codec/
   container coupling, remux, resize/track drafts, target-size units, the Review box, and a real
@@ -712,7 +768,15 @@ light/narrow Home.
   Documents composition, task coupling (render/office/images-to-PDF), format lists per task,
   metadata/page drafts across a rebuild, password tokens and mismatch handling,
   selection/removal, a real merge preview→start, and split page counts staying unknown;
-  the selected segment painting the accent, and selects ignoring a closed-list wheel).
+  Archives composition, format/mode coupling, CBZ page rules, encryption tokens and mismatch
+  handling, drafts across a rebuild, selection/removal, and a real folder plan preview→start as
+  a verified ZIP; Rename composition, style coupling and example names, drafts across a
+  rebuild, selection/removal, a real in-place preview→start that adopts the committed names,
+  and pattern skipping; Folders composition, all/selected scope with exclusion, drafts across a
+  rebuild, root replacement from a drop (and files never replacing it), reset keeping the root,
+  a real one-level preview→start that removes emptied parents, and selected scope limiting the
+  plan to the chosen parents; every built-in engine resolving to a real screen, the selected
+  segment painting the accent, and selects ignoring a closed-list wheel).
 - New: screenshot diff harness (`scripts/capture_design_lab.py`), run manually; the gate test
   runs automatically when the local prototype shots exist.
 - Manual: keyboard-only pass, 125/150/200 % DPI, light/dark, reduce motion.

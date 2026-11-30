@@ -1,8 +1,9 @@
-"""The interim screen for engines whose real layout has not landed yet.
+"""The fallback screen for an engine id that has no real layout.
 
-It still proves the session contract: this tab has its own inputs, settings,
-lane and history. Images is the first real screen; the rest follow in the same
-shape.
+All seven built-in engines now have their own screens; this remains as the
+factory's safe fallback (for example a third-party engine opened by an older
+build) and still proves the session contract: this tab has its own inputs,
+settings, lane and history.
 """
 from __future__ import annotations
 

@@ -100,7 +100,9 @@ def core_records(paths: Iterable[str]) -> tuple[FileRecord, ...]:
             size = path.stat().st_size
         except OSError:
             pass
-        records.append(FileRecord(path=path, size=size, media_type=category(path)))
+        # Archive/Folders engines need the folder itself, not just its contents.
+        media_type = "Folder" if path.is_dir() else category(path)
+        records.append(FileRecord(path=path, size=size, media_type=media_type))
     return tuple(records)
 
 

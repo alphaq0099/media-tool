@@ -26,6 +26,18 @@ def make_screen(view: Any):
         from .documents import DocumentsScreen
 
         return DocumentsScreen(view)
+    if view.state.engine_id == "archives":
+        from .archives import ArchivesScreen
+
+        return ArchivesScreen(view)
+    if view.state.engine_id == "rename":
+        from .rename import RenameScreen
+
+        return RenameScreen(view)
+    if view.state.engine_id == "folders":
+        from .folders import FoldersScreen
+
+        return FoldersScreen(view)
     from .placeholder import PlaceholderScreen
 
     return PlaceholderScreen(view)

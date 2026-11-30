@@ -20,6 +20,12 @@ import test_foundation  # noqa: F401 - shared session-scoped QApplication
 
 from media_tool.engines import default_registry
 from media_tool.jobs import Store
+from media_tool.screens.archives import (
+    FORMATS as ARCHIVE_FORMATS,
+    LEVELS as ARCHIVE_LEVELS,
+    MODES as ARCHIVE_MODES,
+    ArchivesScreen,
+)
 from media_tool.screens.audio import (
     ACTIONS,
     CHANNELS,
@@ -38,8 +44,17 @@ from media_tool.screens.documents import (
     TASKS as DOCUMENT_TASKS,
     DocumentsScreen,
 )
+from media_tool.screens.folders import (
+    COLLISIONS as FOLDER_COLLISIONS,
+    SCOPES as FOLDER_SCOPES,
+    FoldersScreen,
+)
 from media_tool.screens.images import ImagesScreen
-from media_tool.screens.placeholder import PlaceholderScreen
+from media_tool.screens.rename import (
+    PADDINGS as RENAME_PADDINGS,
+    STYLES as RENAME_STYLES,
+    RenameScreen,
+)
 from media_tool.screens.video import VideoScreen
 
 
@@ -132,6 +147,48 @@ def documents(tmp_path):
     return paths
 
 
+@pytest.fixture()
+def archive_inputs(tmp_path):
+    root = tmp_path / "archives"
+    root.mkdir()
+    project = root / "project"
+    project.mkdir()
+    (project / "main.py").write_text("print('hi')", encoding="utf-8")
+    notes = root / "notes.txt"
+    notes.write_text("notes\n", encoding="utf-8")
+    report = root / "report.pdf"
+    report.write_bytes(b"\0" * 4096)
+    return [str(notes), str(report), str(project)]
+
+
+@pytest.fixture()
+def rename_inputs(tmp_path):
+    root = tmp_path / "rename"
+    root.mkdir()
+    paths = []
+    for name, body in (("delta.txt", "delta"), ("alpha.txt", "alpha"),
+                       ("notes.md", "notes")):
+        path = root / name
+        path.write_text(body, encoding="utf-8")
+        paths.append(str(path))
+    return paths
+
+
+@pytest.fixture()
+def folders_tree(tmp_path):
+    root = tmp_path / "folders"
+    root.mkdir()
+    holiday = root / "Holiday"
+    holiday.mkdir()
+    (holiday / "beach.jpg").write_bytes(b"beach")
+    (holiday / "sunset.jpg").write_bytes(b"sunset")
+    work = root / "Work"
+    work.mkdir()
+    (work / "report.pdf").write_bytes(b"report")
+    (root / "loose.txt").write_text("loose", encoding="utf-8")
+    return root
+
+
 @pytest.fixture(scope="module")
 def real_audio(tmp_path_factory):
     """One short real track for the preview → encode hand-off."""
@@ -219,6 +276,24 @@ def opened_documents(shell, documents):
     return shell, view, view.pane.screen
 
 
+@pytest.fixture()
+def opened_archives(shell, archive_inputs):
+    view = shell.open("archives", inputs=archive_inputs)
+    return shell, view, view.pane.screen
+
+
+@pytest.fixture()
+def opened_rename(shell, rename_inputs):
+    view = shell.open("rename", inputs=rename_inputs)
+    return shell, view, view.pane.screen
+
+
+@pytest.fixture()
+def opened_folders(shell, folders_tree):
+    view = shell.open("folders", inputs=[str(folders_tree)])
+    return shell, view, view.pane.screen
+
+
 def test_images_screen_matches_the_session(opened):
     from media_tool.screens.base import readable_size
 
@@ -234,10 +309,18 @@ def test_images_screen_matches_the_session(opened):
     assert screen.runbar.primary.isEnabled()
 
 
-def test_other_engines_keep_the_interim_screen(shell):
-    view = shell.open("archives")
-    assert isinstance(view.pane.screen, PlaceholderScreen)
-    assert "Archives" in view.pane.screen.engine_name
+def test_every_builtin_engine_has_a_real_screen(shell):
+    expected = {
+        "images": ImagesScreen,
+        "video": VideoScreen,
+        "audio": AudioScreen,
+        "documents": DocumentsScreen,
+        "archives": ArchivesScreen,
+        "rename": RenameScreen,
+        "folders": FoldersScreen,
+    }
+    for engine_id, screen_class in expected.items():
+        assert isinstance(shell.open(engine_id).pane.screen, screen_class), engine_id
 
 
 def test_video_screen_matches_the_session(opened_video):
@@ -944,6 +1027,480 @@ def test_documents_split_keeps_the_source_page_count_unknown(shell, real_pdfs):
     # A split spec counts one output page, not the file's two, so the table
     # must not claim the source is one page long.
     assert screen._pages == {}
+
+
+def test_archives_screen_matches_the_session(opened_archives):
+    from media_tool.screens.base import readable_size
+
+    _shell, view, screen = opened_archives
+    total = sum(Path(path).stat().st_size for path in view.state.inputs
+                if Path(path).is_file())
+    assert isinstance(screen, ArchivesScreen)
+    assert view.pane.screen is screen
+    assert len(screen.table._rows) == 3
+    # The folder contributes an unknown payload, so its row shows a dash and
+    # the chip marks the known bytes with a trailing "+".
+    assert screen.files_chip._num_label.text() == f"{readable_size(total)} + folder"
+    from PySide6.QtWidgets import QLabel
+
+    cells = [cell.text() for cell in screen.table._rows[2].findChildren(QLabel)
+             if cell.objectName() == "Cell"]
+    assert cells == ["—", "—"]
+    assert screen.selected_chip._num_label.text() == "3"
+    assert screen.ready_label.text() == "3"
+    assert screen.runbar._summary_labels[2][0].text() == "ZIP · One archive · balanced"
+    assert screen.mode_chip._text_label.text() == "ZIP · One archive"
+    assert screen.runbar.primary.text() == "Start archiving"
+    assert screen.runbar.primary.isEnabled()
+
+
+def test_archives_format_and_mode_coupling(opened_archives):
+    _shell, view, screen = opened_archives
+
+    screen.mode_select.select.setCurrentIndex(ARCHIVE_MODES.index("separate"))
+    assert view.state.settings["archive_mode"] == "separate"
+    assert not screen.name.isVisibleTo(screen)
+    assert "One per input" in screen.mode_crumb.text()
+
+    screen.format_select.select.setCurrentIndex(ARCHIVE_FORMATS.index("cbz"))
+    assert view.state.settings["archive_format"] == "cbz"
+    assert screen.number_pages.isVisibleTo(screen)
+    assert not screen.security_group.isVisibleTo(screen)
+    assert not screen.empty.isVisibleTo(screen)
+    assert screen._engine_settings()["archive_encrypt"] is False
+    assert screen.ready_label.text() == "1"  # only the folder can hold pages
+    assert "2 need attention" in screen.attention_label.text()
+
+    screen.format_select.select.setCurrentIndex(ARCHIVE_FORMATS.index("7z"))
+    assert screen.security_group.isVisibleTo(screen)
+    assert not screen.number_pages.isVisibleTo(screen)
+    assert screen.empty.isVisibleTo(screen)
+
+
+def test_archives_encryption_keeps_passwords_out_of_settings(opened_archives):
+    from media_tool.private_values import resolve
+
+    _shell, view, screen = opened_archives
+    screen.encrypt.switch.setChecked(True)
+    screen._encrypt_changed()
+    assert view.state.settings["archive_encrypt"] is True
+    assert screen.password.isVisibleTo(screen)
+    assert screen.password_note.text() == "Enter an archive password."
+
+    screen.password.edit.setText("hunter2")
+    screen.confirm.edit.setText("wrong")
+    assert screen.password_note.text() == "Archive passwords do not match."
+    screen.confirm.edit.setText("hunter2")
+    assert screen.password_note.text() == ""
+    assert not screen.password_note.isVisibleTo(screen)
+
+    token = screen._password_token
+    assert token and token != "hunter2"
+    engine = screen._engine_settings()
+    assert "_archive_password_token" not in engine
+    assert "password_token" not in engine
+    assert view.state.settings["_archive_password_token"] == token
+    assert resolve(token) == "hunter2"
+
+    authorized = screen._authorize([{"encrypted": True}, {"encrypted": False}])
+    assert authorized[0]["password_token"] != token
+    assert "password_token" not in authorized[1]
+
+    # CBZ cannot encrypt, but the visible draft keeps the password choice.
+    screen.format_select.select.setCurrentIndex(ARCHIVE_FORMATS.index("cbz"))
+    assert view.state.settings["archive_encrypt"] is True
+    assert screen._engine_settings()["archive_encrypt"] is False
+
+
+def test_archives_drafts_survive_a_rebuild(opened_archives):
+    _shell, view, screen = opened_archives
+    screen.mode_select.select.setCurrentIndex(ARCHIVE_MODES.index("separate"))
+    screen.format_select.select.setCurrentIndex(ARCHIVE_FORMATS.index("7z"))
+    screen.level.select.setCurrentIndex(ARCHIVE_LEVELS.index(9))
+    screen.name.edit.setText("Backup")
+    screen.exclusions.edit.setText("*.tmp")
+    screen.hidden.switch.setChecked(False)
+    screen.hidden_folders.switch.setChecked(False)
+    screen.empty.switch.setChecked(False)
+    screen.unique.switch.setChecked(False)
+    screen._changed()
+    assert view.state.settings["archive_level"] == 9
+
+    view.retheme(view.shell.theme)
+    rebuilt = view.pane.screen
+    assert rebuilt is not screen
+    assert rebuilt.mode_select.select.currentIndex() == ARCHIVE_MODES.index("separate")
+    assert rebuilt.format_select.select.currentIndex() == ARCHIVE_FORMATS.index("7z")
+    assert rebuilt.level.select.currentIndex() == ARCHIVE_LEVELS.index(9)
+    assert rebuilt.name.edit.text() == "Backup"
+    assert rebuilt.exclusions.edit.text() == "*.tmp"
+    assert not rebuilt.hidden.switch.isChecked()
+    assert not rebuilt.hidden_folders.switch.isChecked()
+    assert not rebuilt.empty.switch.isChecked()
+    assert not rebuilt.unique.switch.isChecked()
+    assert not rebuilt.name.isVisibleTo(rebuilt)
+
+
+def test_archives_selection_and_removal_are_view_state_only(opened_archives):
+    _shell, view, screen = opened_archives
+    first, second, third = view.state.inputs
+    screen.toggle(first, False)
+    screen.toggle(second, False)
+    assert view.state.selected == (third,)
+    assert screen.selected_chip._num_label.text() == "1"
+    screen.remove(third)
+    assert third not in view.state.inputs
+    assert len(screen.table._rows) == 2
+    assert view.state.selected == ()
+    assert view.state.plan_summary == ""
+
+
+def test_archives_preview_builds_manifest_and_start_writes_zip(shell, tmp_path):
+    root = tmp_path / "source"
+    root.mkdir()
+    one = root / "one.txt"
+    one.write_text("one", encoding="utf-8")
+    sub = root / "sub"
+    sub.mkdir()
+    (sub / "two.txt").write_text("two", encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+
+    view = shell.open("archives", inputs=[str(one), str(sub)])
+    screen = view.pane.screen
+    window = shell.window_with_session(view.state.id)
+    assert isinstance(screen, ArchivesScreen)
+    assert window is not None
+    window.show()
+    screen.destination.edit.setText(str(out))
+
+    screen.preview()
+    assert pump(lambda: window.sheet.isVisible() and screen._plan is not None, timeout=120)
+    plan = screen._plan
+    assert len(plan.items) == 1
+    spec = plan.items[0].data["spec"]
+    assert spec["archive_format"] == "zip"
+    assert spec["file_count"] == 2
+    assert screen._contents[str(one)] == "1"
+    assert screen._contents[str(sub)] == "1"
+
+    screen.start()
+    assert pump(lambda: view.lane.status().done == 1, timeout=180)
+    jobs = shell.store.session_jobs(view.state.id)
+    assert jobs and jobs[0]["adapter"] == "archives"
+    archive = out / "Archive.zip"
+    assert archive.is_file()
+    import zipfile
+
+    with zipfile.ZipFile(archive) as handle:
+        names = set(handle.namelist())
+    assert "one.txt" in names
+    assert "sub/two.txt" in names
+    assert not window.sheet.isVisible()
+
+
+def test_rename_screen_matches_the_session(opened_rename):
+    from media_tool.screens.base import readable_size
+
+    _shell, view, screen = opened_rename
+    total = sum(Path(path).stat().st_size for path in view.state.inputs)
+    assert isinstance(screen, RenameScreen)
+    assert view.pane.screen is screen
+    assert len(screen.table._rows) == 3
+    assert screen.files_chip._num_label.text() == readable_size(total)
+    assert screen.selected_chip._num_label.text() == "3"
+    assert screen.ready_label.text() == "3"
+    assert screen.style_crumb.text() == "Sequential prefix"
+    assert screen.example_label.text() == "Example: File_0001.jpg"
+    assert screen.location_label.text() == "rename"
+    assert screen.runbar._summary_labels[2][0].text() == "Sequential prefix · File_0001…"
+    assert screen.runbar.primary.text() == "Start renaming"
+    assert screen.runbar.primary.isEnabled()
+
+
+def test_rename_style_coupling_and_example(opened_rename):
+    _shell, view, screen = opened_rename
+
+    screen.style_select.select.setCurrentIndex(RENAME_STYLES.index("random"))
+    assert view.state.settings["rename_style"] == "random"
+    assert screen.prefix.isVisibleTo(screen)
+    assert not screen.start_at.isVisibleTo(screen)
+    assert not screen.padding.isVisibleTo(screen)
+    assert not screen.separator.isVisibleTo(screen)
+    assert "9f2c41a0b7d8e3c5" in screen.example_label.text()
+
+    screen.style_select.select.setCurrentIndex(RENAME_STYLES.index("clean"))
+    assert not screen.prefix.isVisibleTo(screen)
+    assert not screen.start_at.isVisibleTo(screen)
+    assert screen.separator.isVisibleTo(screen)
+    screen.separator.select.setCurrentIndex(2)
+    assert screen.example_label.text() == "Example: shoot-notes-v2.jpg"
+    assert screen._engine_settings()["separator"] == "-"
+    assert screen.style_crumb.text() == "Clean separators"
+
+
+def test_rename_drafts_survive_a_rebuild(opened_rename):
+    _shell, view, screen = opened_rename
+    screen.style_select.select.setCurrentIndex(RENAME_STYLES.index("clean"))
+    screen.separator.select.setCurrentIndex(1)
+    screen.prefix.edit.setText("Shot_")
+    screen.start_at.edit.setText("7")
+    screen.padding.select.setCurrentIndex(RENAME_PADDINGS.index(3))
+    screen.pattern.edit.setText("*.txt")
+    screen.collision.select.setCurrentIndex(1)
+    screen._changed()
+    assert view.state.settings["pattern"] == "*.txt"
+
+    view.retheme(view.shell.theme)
+    rebuilt = view.pane.screen
+    assert rebuilt is not screen
+    assert rebuilt.style_select.select.currentIndex() == RENAME_STYLES.index("clean")
+    assert rebuilt.separator.select.currentIndex() == 1
+    assert rebuilt.prefix.edit.text() == "Shot_"
+    assert rebuilt.start_at.edit.text() == "7"
+    assert rebuilt.padding.select.currentIndex() == RENAME_PADDINGS.index(3)
+    assert rebuilt.pattern.edit.text() == "*.txt"
+    assert rebuilt.collision.select.currentIndex() == 1
+    assert not rebuilt.prefix.isVisibleTo(rebuilt)
+    assert rebuilt.separator.isVisibleTo(rebuilt)
+
+
+def test_rename_selection_and_removal_are_view_state_only(opened_rename):
+    _shell, view, screen = opened_rename
+    first, second, third = view.state.inputs
+    screen.toggle(first, False)
+    screen.toggle(second, False)
+    assert view.state.selected == (third,)
+    assert screen.selected_chip._num_label.text() == "1"
+    screen.remove(third)
+    assert third not in view.state.inputs
+    assert len(screen.table._rows) == 2
+    assert view.state.selected == ()
+
+
+def test_rename_preview_and_start_renames_in_place(shell, tmp_path):
+    folder = tmp_path / "files"
+    folder.mkdir()
+    alpha = folder / "alpha.txt"
+    alpha.write_text("alpha", encoding="utf-8")
+    delta = folder / "delta.txt"
+    delta.write_text("delta", encoding="utf-8")
+
+    view = shell.open("rename", inputs=[str(delta), str(alpha)])
+    screen = view.pane.screen
+    window = shell.window_with_session(view.state.id)
+    assert isinstance(screen, RenameScreen)
+    assert window is not None
+    window.show()
+    screen.prefix.edit.setText("Shot_")
+    screen.start_at.edit.setText("1")
+    screen.padding.select.setCurrentIndex(RENAME_PADDINGS.index(3))
+
+    screen.preview()
+    assert pump(lambda: window.sheet.isVisible() and screen._plan is not None, timeout=120)
+    plan = screen._plan
+    entries = screen._preview_entries(plan)
+    assert [entry["status"] for entry in entries] == ["Planned", "Planned"]
+    assert sorted(Path(entry["target"]).name for entry in entries) == [
+        "Shot_001.txt", "Shot_002.txt"]
+    assert len(screen.table._rows) == 2
+
+    screen.start()
+    assert pump(lambda: view.lane.status().done == 1, timeout=180)
+    assert pump(lambda: all(Path(path).is_file() for path in view.state.inputs)
+                and any(Path(path).name == "Shot_002.txt" for path in view.state.inputs),
+                timeout=30)
+    # Input order is preserved, so the tab keeps showing its own files first.
+    assert [Path(path).name for path in view.state.inputs] == [
+        "Shot_002.txt", "Shot_001.txt"]
+    assert (folder / "Shot_001.txt").read_text(encoding="utf-8") == "alpha"
+    assert (folder / "Shot_002.txt").read_text(encoding="utf-8") == "delta"
+    assert not window.sheet.isVisible()
+    jobs = shell.store.session_jobs(view.state.id)
+    assert jobs and jobs[0]["adapter"] == "rename"
+    assert view.state.plan_summary == "Rename 2 files"
+
+
+def test_rename_pattern_skips_nonmatching_names(shell, tmp_path):
+    folder = tmp_path / "pattern"
+    folder.mkdir()
+    text = folder / "keep.txt"
+    text.write_text("keep", encoding="utf-8")
+    other = folder / "other.md"
+    other.write_text("other", encoding="utf-8")
+
+    view = shell.open("rename", inputs=[str(text), str(other)])
+    screen = view.pane.screen
+    window = shell.window_with_session(view.state.id)
+    window.show()
+    screen.pattern.edit.setText("*.txt")
+
+    screen.preview()
+    assert pump(lambda: window.sheet.isVisible() and screen._plan is not None, timeout=120)
+    entries = screen._preview_entries(screen._plan)
+    statuses = {Path(entry["source"]).name: entry["status"] for entry in entries}
+    assert statuses == {"keep.txt": "Planned", "other.md": "Skipped"}
+    assert any("does not match the pattern" in issue.message
+               for issue in screen._plan.issues)
+
+
+def test_folders_screen_matches_the_session(opened_folders):
+    _shell, view, screen = opened_folders
+    root = Path(view.state.inputs[0])
+    assert isinstance(screen, FoldersScreen)
+    assert view.pane.screen is screen
+    assert [Path(path).name for path in screen._folders] == ["Holiday", "Work"]
+    assert [Path(path).name for path in screen._loose] == ["loose.txt"]
+    assert len(screen.table._rows) == 2
+    assert screen._entry_counts[str(root / "Holiday")] == 2
+    assert screen.root_chip._text_label.text() == "2 folders"
+    assert screen.root_chip._num_label.text() == "1 loose"
+    assert screen.selected_chip._num_label.text() == "2"
+    assert screen.scope_chip._text_label.text() == "All parents"
+    assert screen.folders_label.text() == "2"
+    assert screen.loose_label.text() == "1 loose file"
+    assert screen.root_label.text() == "folders"
+    assert screen._estimate() == "2 to scan"
+    assert screen._relative(root / "Holiday" / "beach.jpg") == "Holiday/beach.jpg"
+    assert screen._relative(root / "beach.jpg") == "beach.jpg"
+    assert screen.runbar._summary_labels[0][0].text() == "2 folders"
+    assert screen.runbar.primary.text() == "Start flattening"
+    assert screen.runbar.primary.isEnabled()
+
+
+def test_folders_scope_selection_and_draft(opened_folders):
+    _shell, view, screen = opened_folders
+    holiday, work = screen._folders
+    screen.toggle(holiday, False)
+    # Unchecking a row in the all-parents view means "select every parent but
+    # this one", so the scope follows the click instead of ignoring it.
+    assert screen._scope() == "selected"
+    assert view.state.selected == (work,)
+    assert screen.scope_chip._text_label.text() == "Selected folders"
+    assert screen.selected_chip._num_label.text() == "1"
+    assert screen.scope_note.text() == (
+        "1 of 2 parents selected; check the folders to flatten.")
+    assert screen._engine_settings()["selected"] == [work]
+
+    screen.toggle(holiday, True)
+    assert view.state.selected == (holiday, work)
+    screen.scope_select.select.setCurrentIndex(FOLDER_SCOPES.index("all"))
+    assert screen._engine_settings()["selected"] is None
+    assert screen.scope_note.text() == "Every immediate parent folder is flattened."
+
+
+def test_folders_drafts_survive_a_rebuild(opened_folders):
+    _shell, view, screen = opened_folders
+    holiday, work = screen._folders
+    screen.loose.switch.setChecked(True)
+    screen.collision.select.setCurrentIndex(FOLDER_COLLISIONS.index("unique"))
+    screen.remove_empty.switch.setChecked(False)
+    screen._changed()
+    screen.scope_select.select.setCurrentIndex(FOLDER_SCOPES.index("selected"))
+    screen.toggle(holiday, False)
+    assert view.state.selected == (work,)
+
+    view.retheme(view.shell.theme)
+    rebuilt = view.pane.screen
+    assert rebuilt is not screen
+    assert rebuilt.loose.switch.isChecked()
+    assert rebuilt._collision() == "unique"
+    assert not rebuilt.remove_empty.switch.isChecked()
+    assert rebuilt._scope() == "selected"
+    assert [Path(path).name for path in rebuilt._selected] == ["Work"]
+    assert [row._selected for row in rebuilt.table._rows] == [False, True]
+    assert rebuilt._engine_settings()["include_files"] is True
+    assert rebuilt._engine_settings()["selected"] == [work]
+
+
+def test_folders_adopts_a_new_root_from_a_drop(shell, folders_tree, tmp_path):
+    other = tmp_path / "other"
+    (other / "Inbox").mkdir(parents=True)
+    (other / "Inbox" / "note.txt").write_text("note", encoding="utf-8")
+    view = shell.open("folders", inputs=[str(folders_tree)])
+    screen = view.pane.screen
+
+    view.add_paths([str(other)])
+    assert view.state.inputs == (str(other),)
+    assert [Path(path).name for path in screen._folders] == ["Inbox"]
+    assert screen._scope() == "all"
+
+    # A file is not a root; the tab keeps the folder it already has.
+    view.add_paths([str(folders_tree / "loose.txt")])
+    assert view.state.inputs == (str(other),)
+    assert [Path(path).name for path in screen._folders] == ["Inbox"]
+
+
+def test_folders_reset_keeps_the_root(opened_folders):
+    _shell, view, screen = opened_folders
+    root = str(Path(view.state.inputs[0]))
+    screen.loose.switch.setChecked(True)
+    screen.scope_select.select.setCurrentIndex(FOLDER_SCOPES.index("selected"))
+
+    screen.reset()
+    rebuilt = view.pane.screen
+    assert rebuilt is not screen
+    assert rebuilt._root() == root
+    assert not rebuilt.loose.switch.isChecked()
+    assert rebuilt._scope() == "all"
+    assert view.state.selected == ()
+
+
+def test_folders_preview_and_start_flatten_one_level(shell, folders_tree):
+    root = folders_tree
+    view = shell.open("folders", inputs=[str(root)])
+    screen = view.pane.screen
+    window = shell.window_with_session(view.state.id)
+    assert window is not None
+    window.show()
+    screen.loose.switch.setChecked(True)
+
+    screen.preview()
+    assert pump(lambda: window.sheet.isVisible() and screen._plan is not None, timeout=120)
+    entries = screen._preview_entries(screen._plan)
+    assert sorted(entry["status"] for entry in entries) == ["Ready", "Ready", "Ready"]
+    assert sorted(screen._relative(Path(entry["source"])) for entry in entries) == [
+        "Holiday/beach.jpg", "Holiday/sunset.jpg", "Work/report.pdf"]
+    assert sum(screen._moves.values()) == 3
+    assert screen._estimate() == "3 moves"
+
+    screen.start()
+    assert pump(lambda: view.lane.status().done == 1, timeout=180)
+    assert (root / "beach.jpg").is_file()
+    assert (root / "sunset.jpg").is_file()
+    assert (root / "report.pdf").is_file()
+    assert not (root / "Holiday").exists()
+    assert not (root / "Work").exists()
+    assert (root / "loose.txt").is_file()
+    assert screen._folders == ()
+    assert [Path(path).name for path in view.state.inputs] == ["folders"]
+    assert view.state.plan_summary == "Flatten 3 entries"
+    assert not window.sheet.isVisible()
+    jobs = shell.store.session_jobs(view.state.id)
+    assert jobs and jobs[0]["adapter"] == "flatten"
+
+
+def test_folders_selected_scope_limits_the_plan(shell, folders_tree):
+    root = folders_tree
+    view = shell.open("folders", inputs=[str(root)])
+    screen = view.pane.screen
+    window = shell.window_with_session(view.state.id)
+    window.show()
+    screen.scope_select.select.setCurrentIndex(FOLDER_SCOPES.index("selected"))
+    screen.toggle(str(root / "Work"), False)
+    screen.loose.switch.setChecked(True)
+    assert screen._engine_settings()["selected"] == [str(root / "Holiday")]
+
+    screen.preview()
+    assert pump(lambda: window.sheet.isVisible() and screen._plan is not None, timeout=120)
+    entries = screen._preview_entries(screen._plan)
+    assert {Path(entry["source"]).parent.name for entry in entries} == {"Holiday"}
+
+    screen.start()
+    assert pump(lambda: view.lane.status().done == 1, timeout=180)
+    assert (root / "beach.jpg").is_file()
+    assert (root / "Work" / "report.pdf").is_file()
+    assert (root / "Work").is_dir()
 
 
 def test_segmented_selection_paints_the_accent(opened):
