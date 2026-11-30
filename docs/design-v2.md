@@ -746,8 +746,8 @@ light/narrow Home.
 
 ## 10. Testing
 
-- Existing pytest suite must stay green at every milestone. Last M3 run: 1185 passed,
-  7 skipped (55:33 on Windows). M2 was 1128 passed.
+- Existing pytest suite must stay green at every milestone. Last M3 run: 1198 passed,
+  7 skipped (40:31 on Windows). M2 was 1128 passed; the earlier M3 pass was 1185.
 - New: registry contract tests (manifest, discovery, duplicates, broken entries, hash pin) —
   `tests/test_engine_registry.py`.
 - New: style-lab tests — shell geometry at 1440/1024, compact mode, non-blank render, theme
