@@ -37,8 +37,15 @@ def default_roots() -> tuple[Path, ...]:
     return tuple(roots)
 
 
-def default_registry(disabled: tuple[str, ...] | list[str] = ()) -> EngineRegistry:
-    return EngineRegistry(default_roots(), disabled=disabled)
+def default_registry(disabled: tuple[str, ...] | list[str] = (),
+                     roots: tuple[str, ...] | list[str] = ()) -> EngineRegistry:
+    extra = tuple(Path(root) for root in roots)
+    return EngineRegistry(default_roots() + extra, disabled=disabled)
+
+
+def samples_root() -> Path:
+    """The opt-in folder with the example script engines."""
+    return Path(__file__).resolve().parent / "samples"
 
 
 __all__ = [
@@ -57,4 +64,5 @@ __all__ = [
     "load_manifest",
     "manifest_paths",
     "parse_manifest",
+    "samples_root",
 ]

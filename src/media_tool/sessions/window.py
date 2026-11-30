@@ -610,7 +610,7 @@ class SessionWindow(QMainWindow):
         workspace_row.setSpacing(0)
         entries = [("home", "grid", "Home")] + [
             (engine_id, engine_icon(engine_id), self.shell.engine_name(engine_id))
-            for engine_id in self.shell.engine_order()
+            for engine_id in self.shell.rail_engines()
         ]
         self.rail = Rail(self.theme, entries, active="home")
         self.rail.selected.connect(self._rail_selected)
@@ -822,6 +822,13 @@ class SessionWindow(QMainWindow):
         data = bytes(self.saveGeometry().toBase64()).decode("ascii")
         self.shell.store.save_window(self.window_key, data)
 
+    def refresh_rail(self) -> None:
+        entries = [("home", "grid", "Home")] + [
+            (engine_id, engine_icon(engine_id), self.shell.engine_name(engine_id))
+            for engine_id in self.shell.rail_engines()
+        ]
+        self.rail.set_entries(entries)
+
     def refresh_tabs(self) -> None:
         rows: list[Tab] = []
         active_tab = self.current_tab()
@@ -924,10 +931,12 @@ def view_is_home(window: SessionWindow, tab_id: str) -> bool:
 class SessionShell(QObject):
     """Owns the store, the sessions, the lanes and every window."""
 
-    def __init__(self, store: Store, registry: Any = None, theme: str = "dark"):
+    def __init__(self, store: Store, registry: Any = None, theme: str = "dark",
+                 preferences: Any = None):
         super().__init__()
         self.store = store
         self.registry = registry
+        self.preferences = preferences
         self.theme: Theme = THEMES[theme]
         self.workspace = Workspace(store, registry)
         self.engine_loader = EngineLoader(registry) if registry is not None else None
@@ -950,12 +959,46 @@ class SessionShell(QObject):
         return engine_icon(engine_id)
 
     def engine_blurb(self, engine_id: str) -> str:
-        return engine_blurb(engine_id)
+        blurb = engine_blurb(engine_id)
+        record = self.registry.get(engine_id) if self.registry is not None else None
+        if record is not None and blurb == engine_blurb(""):
+            count = len(record.settings)
+            return (f"{record.name}: a {record.runtime} {record.kind.value} engine with "
+                    f"{count} setting{'s' if count != 1 else ''}; opens a form built "
+                    "from its manifest.")
+        return blurb
 
     def engine_id_exists(self, engine_id: str) -> bool:
         return self.registry is None or self.registry.get(engine_id) is not None
 
+    def engine_badge(self, engine_id: str) -> str:
+        """A short kind label for Home cards: built in, script or broken."""
+        record = self.registry.get(engine_id) if self.registry is not None else None
+        if record is None:
+            return "built in"
+        if record.status == "broken":
+            return "broken"
+        if record.status == "disabled":
+            return "off"
+        return "built in" if record.runtime == "native" else record.runtime
+
     def engine_order(self) -> tuple[str, ...]:
+        """Enabled engines, built-ins first, extras in manifest order."""
+        if self.registry is None:
+            return ENGINE_ORDER
+        usable = [record for record in self.registry.records() if record.usable]
+        available = {record.id for record in usable}
+        known = [engine_id for engine_id in ENGINE_ORDER if engine_id in available]
+        extra = [record.id for record in usable if record.id not in ENGINE_ORDER]
+        return tuple(known + extra)
+
+    def rail_engines(self) -> tuple[str, ...]:
+        """The seven built-ins shown on the rail; extras live on Home only."""
+        order = set(self.engine_order())
+        return tuple(engine_id for engine_id in ENGINE_ORDER if engine_id in order)
+
+    def all_engine_ids(self) -> tuple[str, ...]:
+        """Every discovered id, including disabled and broken ones."""
         if self.registry is None:
             return ENGINE_ORDER
         available = {record.id for record in self.registry.records()}
@@ -967,6 +1010,49 @@ class SessionShell(QObject):
     def default_engine(self) -> str:
         order = self.engine_order()
         return "images" if "images" in order else (order[0] if order else "images")
+
+    # -- engine manager --------------------------------------------------
+    def set_engine_enabled(self, engine_id: str, enabled: bool) -> None:
+        """Persist one toggle, then rebuild the registry in place."""
+        if self.preferences is not None:
+            self.preferences.set_disabled(engine_id, not enabled)
+        self._apply_preferences()
+
+    def add_engine_root(self, path: str) -> None:
+        if self.preferences is None or self.registry is None:
+            return
+        self.preferences.add_root(path)
+        self.registry.add_root(Path(path))
+        self._refresh_engine_lists()
+
+    def remove_engine_root(self, path: str) -> None:
+        if self.preferences is None or self.registry is None:
+            return
+        self.preferences.remove_root(path)
+        self.registry.remove_root(Path(path))
+        self._refresh_engine_lists()
+
+    def reload_engines(self) -> None:
+        self._apply_preferences()
+
+    def _apply_preferences(self) -> bool:
+        if self.registry is None:
+            return False
+        disabled = self.preferences.disabled if self.preferences is not None else ()
+        self.registry.set_disabled(disabled)
+        self._refresh_engine_lists()
+        return True
+
+    def _refresh_engine_lists(self) -> None:
+        """Rebuild rail entries and Home grids after the registry changed."""
+        for window in list(self.windows.values()):
+            refresh = getattr(window, "refresh_rail", None)
+            if refresh is not None:
+                refresh()
+            for page in window.pages.values():
+                refresh_engines = getattr(page.home, "refresh_engines", None)
+                if refresh_engines is not None:
+                    refresh_engines()
 
     # -- windows ---------------------------------------------------------
     def start(self, restore: bool = True) -> SessionWindow:
@@ -1478,20 +1564,19 @@ class SessionShell(QObject):
         target = self._active_window(window)
         if target is None:
             return
+        from ..screens.engines import EngineManager
+
         if self.registry is None:
             body = text_sheet(self.theme, "No engine registry is attached to this window.")
+            subtitle = "No registry"
         else:
-            records = {record.id: record for record in self.registry.records()}
-            order = [engine_id for engine_id in self.engine_order() if engine_id in records]
-            lines = [f"{records[engine_id].name} · {records[engine_id].id} · "
-                     f"{records[engine_id].version} · {records[engine_id].status}"
-                     for engine_id in order]
-            problems = self.registry.problems
-            if problems:
-                lines.append("")
-                lines.extend(f"· {problem}" for problem in problems)
-            body = text_sheet(self.theme, "\n".join(lines) or "No engines found.")
+            body = EngineManager(self, target)
+            installed = len(self.registry.records())
+            subtitle = (f"{len(self.engine_order())} enabled · "
+                        f"{installed} installed")
         target.show_sheet(
-            "Engines & plugins", f"{len(self.engine_order())} built in", body, "",
+            "Engines & plugins", subtitle, body,
+            "Enabling an engine only shows it on Home. A script engine runs only "
+            "after you preview its plan, and its password never leaves this process.",
             [("Close", target.sheet.close_sheet, False)],
         )

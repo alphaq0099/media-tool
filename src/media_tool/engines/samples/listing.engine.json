@@ -1,0 +1,20 @@
+{
+  "api": 1,
+  "id": "listing",
+  "name": "Inventory",
+  "version": "1.0.0",
+  "kind": "batch",
+  "runtime": "script",
+  "entry": "listing.py",
+  "accepts": ["file"],
+  "produces": ["json"],
+  "permissions": ["fs.read", "fs.write"],
+  "settings": {
+    "extension": {"type": "text", "default": ".listing.json",
+                  "help": "Suffix appended to each source name."},
+    "head_bytes": {"type": "number", "default": 16, "min": 0, "max": 4096,
+                   "help": "Leading bytes recorded as hex."},
+    "pretty": {"type": "boolean", "default": true},
+    "overwrite": {"type": "boolean", "default": false}
+  }
+}

@@ -37,6 +37,7 @@ from ... import jobs
 from ...domain import FileRecord as LegacyRecord
 from ...domain import category
 from ...planning import OperationPlan, PlanCancelled, PlanRequest
+from ..schema import settings_with_defaults, validate_specs
 
 ACTIONABLE = frozenset({"Planned", "Ready"})
 WARNING_STATUSES = frozenset({"Skipped", "Unchanged"})
@@ -117,58 +118,6 @@ def build_request(operation: str, settings: Mapping[str, Any]) -> PlanRequest:
             continue
         values[name] = _coerce(name, value, field.type)
     return PlanRequest(**values)
-
-
-def validate_specs(record: Any, settings: Mapping[str, Any]) -> list[Issue]:
-    """Check the manifest's declared type/range/choice rules."""
-    if record is None:
-        return []
-    issues: list[Issue] = []
-    for name, spec in record.settings.items():
-        value = settings.get(name)
-        if value is None or (isinstance(value, str) and not value.strip()):
-            if spec.required:
-                issues.append(Issue(f"'{name}' is required.", Severity.ERROR))
-            continue
-        if spec.type == "number":
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                issues.append(Issue(f"'{name}' must be a number.", Severity.ERROR))
-                continue
-            if spec.minimum is not None and value < spec.minimum:
-                issues.append(Issue(f"'{name}' must be at least {spec.minimum:g}.", Severity.ERROR))
-            if spec.maximum is not None and value > spec.maximum:
-                issues.append(Issue(f"'{name}' must be at most {spec.maximum:g}.", Severity.ERROR))
-        elif spec.type == "boolean":
-            if not isinstance(value, bool):
-                issues.append(Issue(f"'{name}' must be true or false.", Severity.ERROR))
-        elif spec.type == "choice":
-            if spec.options and value not in spec.options:
-                issues.append(Issue(
-                    f"'{name}' must be one of: {', '.join(spec.options)}.", Severity.ERROR))
-        elif spec.type == "folder":
-            path = Path(str(value)).expanduser()
-            if not path.is_absolute():
-                issues.append(Issue(f"'{name}' must be an absolute folder path.", Severity.ERROR))
-            elif not path.is_dir():
-                issues.append(Issue(f"'{name}' is not an existing folder: {path}", Severity.ERROR))
-        elif spec.type == "file":
-            path = Path(str(value)).expanduser()
-            if not path.is_absolute():
-                issues.append(Issue(f"'{name}' must be an absolute file path.", Severity.ERROR))
-            elif not path.is_file():
-                issues.append(Issue(f"'{name}' is not an existing file: {path}", Severity.ERROR))
-        elif spec.type in ("text", "password"):
-            if not isinstance(value, str):
-                issues.append(Issue(f"'{name}' must be text.", Severity.ERROR))
-    return issues
-
-
-def settings_with_defaults(record: Any, settings: Mapping[str, Any]) -> dict[str, Any]:
-    """Overlay explicit settings on the manifest defaults."""
-    merged = {name: spec.default for name, spec in getattr(record, "settings", {}).items()
-              if spec.default is not None}
-    merged.update({name: value for name, value in settings.items() if value is not None})
-    return merged
 
 
 # ---------------------------------------------------------------------------

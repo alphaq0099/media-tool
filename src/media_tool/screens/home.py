@@ -97,10 +97,17 @@ class HomeScreen(QWidget):
         column.addLayout(self._sessions)
         column.addSpacing(4)
         column.addWidget(size_text("ENGINES", self.theme))
-        column.addWidget(self._engines())
+        self._engine_grid = QGridLayout()
+        self._engine_grid.setContentsMargins(0, 0, 0, 0)
+        self._engine_grid.setHorizontalSpacing(12)
+        self._engine_grid.setVerticalSpacing(12)
+        engine_host = QWidget()
+        engine_host.setLayout(self._engine_grid)
+        column.addWidget(engine_host)
         column.addStretch(1)
         scroll.setWidget(page)
         root.addWidget(scroll, 1)
+        self._fill_engines()
         self.refresh()
 
     def _action_button(self, text: str, slot, *, primary: bool = False) -> Button:
@@ -141,20 +148,28 @@ class HomeScreen(QWidget):
         row.addLayout(stats)
         return hero
 
-    def _engines(self) -> QWidget:
-        card = QWidget()
-        grid = QGridLayout(card)
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(12)
-        engines = [engine_id for engine_id in self.shell.engine_order()
-                   if engine_id in ("images", "video", "audio", "documents",
-                                    "archives", "folders", "rename")]
+    def _fill_engines(self) -> None:
+        while self._engine_grid.count():
+            item = self._engine_grid.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+        engines = list(self.shell.engine_order())
         for position, engine_id in enumerate(engines):
-            grid.addWidget(self._engine_card(engine_id), position // 3, position % 3)
+            self._engine_grid.addWidget(self._engine_card(engine_id),
+                                        position // 3, position % 3)
         for column in range(3):
-            grid.setColumnStretch(column, 1)
-        return card
+            self._engine_grid.setColumnStretch(column, 1)
+        if not engines:
+            self._engine_grid.addWidget(label(
+                "No engine is enabled. Open Engines & plugins to turn one on.",
+                size=12, color=self.theme.text_3), 0, 0, 1, 3)
+
+    def refresh_engines(self) -> None:
+        """Rebuild the grid after the engine manager changed the registry."""
+        self._fill_engines()
 
     def _engine_card(self, engine_id: str) -> QWidget:
         card = QFrame()
@@ -173,8 +188,9 @@ class HomeScreen(QWidget):
         top.addWidget(label(self.shell.engine_name(engine_id), size=12.5, weight=600,
                             color=self.theme.text))
         top.addStretch(1)
-        if self.shell.engine_id_exists(engine_id):
-            top.addWidget(Chip(self.theme, "built in"))
+        badge = self.shell.engine_badge(engine_id)
+        if badge:
+            top.addWidget(Chip(self.theme, badge))
         column.addLayout(top)
         blurb = label(self.shell.engine_blurb(engine_id), size=11,
                       color=self.theme.text_3, wrap=True)

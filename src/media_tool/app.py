@@ -21,6 +21,7 @@ def run_v2(app, options):
     """Open the session workspace: tabs, per-tab lanes and detachable windows."""
     from PySide6.QtCore import QTimer
     from .engines import default_registry
+    from .engines.preferences import EnginePreferences
     from .jobs import OwnerLock, Store
     from .sessions.ipc import SingleInstance
     from .sessions.window import SessionShell
@@ -70,7 +71,10 @@ def run_v2(app, options):
 
     try:
         store.recover()
-        shell = SessionShell(store, default_registry(), theme=options.theme or "dark")
+        preferences = EnginePreferences(directory / "engines.json")
+        registry = default_registry(disabled=preferences.disabled, roots=preferences.roots)
+        shell = SessionShell(store, registry, theme=options.theme or "dark",
+                             preferences=preferences)
         shell.start(restore=True)
         if paths:
             shell.open_paths(paths)

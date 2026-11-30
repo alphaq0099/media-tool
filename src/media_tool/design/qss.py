@@ -170,6 +170,16 @@ QPushButton#GhostSmall:hover {
     background: %(surface_2)s;
     color: %(text)s;
 }
+QPushButton#Secondary:disabled {
+    background: %(surface_2)s;
+    border-color: %(border)s;
+    color: %(text_3)s;
+}
+QPushButton#Ghost:disabled,
+QPushButton#GhostSmall:disabled {
+    background: transparent;
+    color: %(text_3)s;
+}
 QPushButton#RowRemove {
     background: transparent;
     border: none;

@@ -38,6 +38,14 @@ def make_screen(view: Any):
         from .folders import FoldersScreen
 
         return FoldersScreen(view)
+    record = None
+    registry = getattr(view.shell, "registry", None)
+    if registry is not None:
+        record = registry.get(view.state.engine_id)
+    if record is not None and record.runtime == "script" and record.kind.value == "batch":
+        from .schema import SchemaScreen
+
+        return SchemaScreen(view)
     from .placeholder import PlaceholderScreen
 
     return PlaceholderScreen(view)

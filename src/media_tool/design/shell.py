@@ -507,6 +507,7 @@ class Rail(QFrame):
 
         self._buttons: list[RailButton] = []
         self._by_key: dict[str, RailButton] = {}
+        self._active = active
         for key, icon, tooltip in (entries or DEFAULT_RAIL):
             button = RailButton(theme, icon, tooltip, key == active)
             button.clicked.connect(lambda _=False, value=key: self._select(value))
@@ -532,12 +533,38 @@ class Rail(QFrame):
         self.set_active(key)
         self.selected.emit(key)
 
+    def set_entries(self, entries: Sequence[tuple[str, str, str]]) -> None:
+        """Rebuild the engine buttons after a registry reload.
+
+        The Home button keeps its position, the separator and the two fixed
+        buttons at the bottom are untouched, so the rail does not jump.
+        """
+        column = self.layout()
+        for button in self._buttons:
+            column.removeWidget(button)
+            button.hide()
+            button.deleteLater()
+        self._buttons = []
+        self._by_key = {}
+        for position, (key, icon, tooltip) in enumerate(entries):
+            button = RailButton(self.theme, icon, tooltip, key == self._active)
+            button.clicked.connect(lambda _=False, value=key: self._select(value))
+            column.insertWidget(position, button, 0, Qt.AlignmentFlag.AlignHCenter)
+            self._buttons.append(button)
+            self._by_key[key] = button
+        self.set_active(self._active)
+
     def set_active(self, key: str) -> None:
+        self._active = key
         for button in self._buttons:
             button.set_active(False)
         if key in self._by_key:
             self._by_key[key].set_active(True)
         self.update()
+
+    @property
+    def active_key(self) -> str:
+        return self._active
 
     def paintEvent(self, event) -> None:  # noqa: N802
         super().paintEvent(event)

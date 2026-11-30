@@ -315,6 +315,25 @@ class EngineRegistry:
     def records(self) -> tuple[EngineRecord, ...]:
         return tuple(self._records.values())
 
+    @property
+    def roots(self) -> tuple[Path, ...]:
+        return self._roots
+
+    def set_disabled(self, disabled: Iterable[str]) -> tuple[EngineRecord, ...]:
+        self._disabled = frozenset(str(item) for item in disabled if item)
+        return self.reload()
+
+    def add_root(self, root: Path) -> tuple[EngineRecord, ...]:
+        resolved = Path(root)
+        if resolved not in self._roots:
+            self._roots = self._roots + (resolved,)
+        return self.reload()
+
+    def remove_root(self, root: Path) -> tuple[EngineRecord, ...]:
+        resolved = Path(root)
+        self._roots = tuple(item for item in self._roots if item != resolved)
+        return self.reload()
+
     def get(self, engine_id: str) -> EngineRecord | None:
         return self._records.get(engine_id)
 

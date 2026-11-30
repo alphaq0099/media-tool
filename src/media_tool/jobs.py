@@ -10,6 +10,7 @@ import stat
 import time
 import uuid
 
+from .core.contracts import EngineCancelled
 from .domain import path_key
 from .planning import validate_name
 
@@ -186,7 +187,10 @@ class Store:
 
     def _enqueue(self, title, adapter, specs, session_id=None):
         """Insert inside the caller's transaction, including any undo relationship."""
-        if adapter not in ("sample", "copy", "rename", "images", "video", "audio", "documents", "archives", "flatten", "workflow"):
+        if not isinstance(adapter, str) or not (
+                adapter in ("sample", "copy", "rename", "images", "video", "audio",
+                            "documents", "archives", "flatten", "workflow")
+                or (adapter.startswith("engine:") and len(adapter) > len("engine:"))):
             raise ValueError("This operation is not enabled yet.")
         # JSON round trip is the boundary: subsequent UI changes cannot mutate this plan.
         snapshots = json.loads(json.dumps(list(specs)))
@@ -642,12 +646,46 @@ def run_copy(store, item, cancelled, progress, hook=lambda point: None):
     return "Copied and verified SHA-256. Original kept."
 
 
+def execute_engine_job(store, job_id, cancelled, progress, hook=lambda point: None):
+    """Run a script engine's frozen items through the JSON bridge."""
+    from .engines.bridge import run_stored_spec
+
+    store.set_job(job_id, "running")
+    for item in store.items(job_id):
+        if item["state"] != "queued":
+            continue
+        if cancelled():
+            store.cancel_queued(job_id)
+            break
+        attempts = item["attempts"] + 1
+        store.set_item(item["id"], "running", "Starting", attempts=attempts)
+        try:
+            spec = json.loads(item["spec"])
+            result = run_stored_spec(
+                spec, cancelled,
+                lambda done, total, key=item["id"]: progress(key, done, total))
+        except (Cancelled, EngineCancelled):
+            store.set_item(item["id"], "cancelled", "Cancelled; completed entries stay recorded.")
+            store.cancel_queued(job_id)
+            break
+        except Exception as error:
+            store.set_item(item["id"], "failed", str(error) or type(error).__name__)
+            continue
+        if result.ok:
+            store.set_item(item["id"], "succeeded", result.message)
+        else:
+            store.set_item(item["id"], "failed", result.message)
+    return store.summarize(job_id)
+
+
 def execute_job(store, job_id, cancelled=lambda: False, paused=lambda: False,
                 progress=lambda item_id, done, total: None, hook=lambda point: None):
     job = next(job for job in store.jobs() if job["id"] == job_id)
     if job['adapter']=='workflow':
         from .workflows import execute_workflow
         return execute_workflow(store,job_id,cancelled,paused,progress,hook)
+    if job["adapter"].startswith("engine:"):
+        return execute_engine_job(store, job_id, cancelled, progress, hook)
     if job["adapter"] == "rename":
         from .renaming import execute_rename_job
         return execute_rename_job(store, job_id, cancelled, paused, progress, hook)

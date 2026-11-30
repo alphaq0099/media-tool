@@ -179,7 +179,9 @@ Rules:
 - `api` must match the registry's supported version.
 - `id` is unique across all roots; the first root wins and the conflict is reported.
 - `accepts` / `produces` drive workflow compatibility (`produces ∩ accepts`).
-- `settings` drives a generic form; built-ins may ship a richer `ui.py`.
+- `settings` drives a generic form; built-ins may ship a richer `ui.py`. The types are `text`,
+  `number` (`min`, `max`), `boolean`, `choice` (`options`), `folder`, `file` and `password`
+  (`secret: true`). A password value is persisted only as a session handle.
 - `permissions` are shown in plain language before first run.
 - Script engines are hash-pinned (SHA-256). A changed script shows *Engine changed — review
   permissions* before it runs.
@@ -204,24 +206,43 @@ and `set_stats(...)`.
 
 ### 5.4 Script bridge
 
-JSON Lines over stdin/stdout, one supervised child process per run (or per watcher session).
+JSON Lines over stdin/stdout, one supervised child process per planning call, one per item run,
+or one long-lived child per watcher session. Planning is stateless: the host sends the inputs and
+gets a plan back, then stops the child.
 
 ```
-host → script   {"type":"config","settings":{...}}
-                {"type":"secret","password":"..."}     # never argv, never env
+host → script   {"type":"config","api":1,"settings":{...}}
+                {"type":"secret","name":"password","value":"..."}   # never argv, never env
+                {"type":"plan","inputs":[{path,size,media_type,…}],"settings":{...}}
+                {"type":"run","item":{source,target,size,note,data},"settings":{...}}
                 {"type":"stop"}
 
-script → host   {"type":"state","value":"watching"}
-                {"type":"progress","done":3,"total":10}
+script → host   {"type":"planned","items":[{source,target,size,note,data}],
+                 "issues":[…],"summary":"…","estimated_bytes":0}
+                {"type":"issues","issues":[{message,severity,path,code}]}
+                {"type":"state","value":"watching"}
+                {"type":"progress","done":3,"total":10,"label":"…"}
+                {"type":"stats","stats":{...}}
                 {"type":"event","event":"archived","data":{...}}
                 {"type":"log","level":"info","message":"..."}
-                {"type":"result","ok":true}
+                {"type":"result","ok":true,"target":"…","bytes_written":0,"message":"…"}
 ```
 
-- Stop is a graceful message, then job-object termination after 3 s. `process_tree.py` already
-  provides kill-on-close.
+- The bridge resolves a stored `private_values` handle only while writing the `secret` message;
+  a handle saved by an earlier launch that is no longer in memory is an error that asks for the
+  password again, never an empty password.
+- Windows children start with `CREATE_NO_WINDOW`; stop is a graceful message, then process-tree
+  termination after 3 s (`process_tree.py` provides kill-on-close).
 - Passwords travel over stdin only. Never argv, environment, logs or history.
-- A small `MediaTool.Bridge.psm1` provides `Read-MtConfig`, `Write-MtEvent`, `Write-MtProgress`.
+- A job freezes `engine`, `manifest`, `fingerprint`, `source`, `target` and public settings.
+  `run_stored_spec` re-reads the manifest; a fingerprint mismatch refuses the item and asks for a
+  fresh preview.
+- A small `MediaTool.Bridge.psm1` provides `Read-MtConfig`, `Write-MtEvent`, `Write-MtProgress`,
+  `Write-MtPlanned` and `Write-MtResult` for PowerShell engines.
+- The screens draw a manifest's `settings` generically (`screens/schema.py`): boolean → switch,
+  choice → select, bounded integer → slider, number → field, folder/file → field with a browse
+  button, text → field, password → masked field that stores only a handle. Defaults, coercion and
+  range validation live in `engines/schema.py`, shared by the form, the bridge and built-ins.
 
 ### 5.5 Registry
 
@@ -235,6 +256,13 @@ script → host   {"type":"state","value":"watching"}
 It validates the manifest, resolves the entry, records a status (`ready`, `disabled`, `broken`)
 with a diagnostic, and never raises into startup. Duplicate ids keep the first and report the
 conflict. `reload()` is explicit; no background filesystem scanning.
+
+`engines/samples/` is an opt-in folder with two worked script engines (Checksums, Inventory) and
+the PowerShell bridge module. It is not scanned by default: *Engines & plugins → Add sample
+engines* adds it in one click, *Add engine folder…* adds any folder of `*.engine.json` sidecars,
+and the manager lists every extra root with a Remove button. The choice persists in
+`engines.json` next to the job store together with disabled ids and per-engine drafts. Secret
+settings persist only as handles.
 
 ### 5.6 Built-in adapters (M1)
 
@@ -506,7 +534,7 @@ Any timer that fires while idle is a defect.
 | M1 | `core/` contracts, `engines/registry.py`, wrap the seven built-in engines, contract tests — **done**, see 5.6 and `tests/test_builtin_adapters.py` |
 | M2 | AppContext, Session, JobLane, TabHost, detach, Activity, single-instance IPC, schema 23 — **done** (Python lane layer), see 9.1 |
 | M3 | New shell: titlebar, rail, Home, run bar, inspector, sheet, palette; Images, Video, Audio, Documents, Archives, Rename and Folders screens — **done**, see 9.2 |
-| M4 | Engine manager, schema forms, script bridge, sample engines |
+| M4 | Engine manager, schema forms, script bridge, sample engines — **done**, see 9.4 |
 | M5 | Live Archive watcher: safety, UI, journal, tray option |
 | M6 | Accessibility; performance |
 | M7 | Full test pass, packaged smoke, measurements, release |
@@ -757,13 +785,55 @@ The probe shots in `artifacts/m3/` cover a Home tab, two Video tabs, Images and 
 tab with an Images job reporting while Video is visible, Home listing this tab's engines, and
 light/narrow Home.
 
+### 9.4 M4 engine manager, schemas and the script bridge (as built)
+
+M4 makes the engine system usable without touching code: manifests describe their settings, a
+script engine can plan and run through the same lane and store as a built-in, and a manager sheet
+turns engines on or off and adds folders.
+
+| Module | Responsibility |
+|---|---|
+| `engines/schema.py` | defaults, coercion, `validate_specs`, secret/public split, display helpers |
+| `engines/preferences.py` | `engines.json`: disabled ids, extra roots, per-engine drafts, script fingerprints |
+| `engines/bridge.py` | `ScriptEngine`/`ScriptWatcher`, JSON Lines child, interpreters, secrets over stdin |
+| `engines/samples/` | Checksums and Inventory script engines, `MediaTool.Bridge.psm1` |
+| `screens/engines.py` | manager sheet: status, permissions, settings summary, trust, enable, roots |
+| `screens/schema.py` | generic form screen for any batch script engine |
+
+Rules the code enforces:
+
+- A script job is a normal `engine:<id>` adapter in the shared `Store`. Its frozen spec carries
+  the manifest path and SHA-256 fingerprint; the runner re-reads the manifest and refuses an item
+  whose script changed since planning. Planning is a separate short-lived child, so a preview
+  writes nothing and leaves no process behind.
+- The manager is the only place that changes enablement. A toggle writes `engines.json`, calls
+  `registry.set_disabled(...)`, and rebuilds every window's rail and Home grid synchronously — no
+  watcher, timer or polling.
+- Disabled engines stay in the registry with status `disabled` so a restored tab can still name
+  them; they do not appear on Home or the rail and cannot be opened.
+- Extra roots are persisted and rescanned on the next launch. The samples folder is opt-in.
+- The schema screen saves the draft to the session and to `engines.json`; a password field keeps
+  only the `private_values` handle. Editing it again replaces the handle; the plain text is never
+  written, queued or logged.
+- `screens/__init__.py` routes a `script` + `batch` record to `SchemaScreen`; native engines keep
+  their hand-written screens, and anything else still falls back to the placeholder.
+
+The samples are deliberately small but complete: *Checksums* writes a `.sha256` sidecar per input
+through a temporary file, and *Inventory* writes a JSON listing with a required text suffix, a
+bounded number (`head_bytes`) and a pretty switch. Both demonstrate the `planned` → `run` →
+`result` protocol, progress, and `overwrite` semantics.
+
+The probe shots in `artifacts/m4/` cover the manager sheet (dark and light), a Checksums draft
+before and after changing its options, and the Inventory form at narrow width.
+
 ---
 
 ## 10. Testing
 
-- Existing pytest suite must stay green at every milestone. Last run: 1202 passed, 7 skipped
-  (36:54 on Windows; one queue-completion timing assertion flaked under concurrent load and
-  passed on its own). M3 closed at 1198 passed; M2 was 1128; the earlier M3 pass was 1185.
+- Existing pytest suite must stay green at every milestone. Last run: 1222 passed, 7 skipped
+  (31:03 on Windows). The M4 run added 20 tests; the store-path bridge case and the manager
+  root case were added after collection and pass with the rest (effective 1224). M3 closed at
+  1202 (including one timing assertion that passed on its own); M2 was 1128.
 - New: registry contract tests (manifest, discovery, duplicates, broken entries, hash pin) —
   `tests/test_engine_registry.py`.
 - New: style-lab tests — shell geometry at 1440/1024, compact mode, non-blank render, theme
@@ -796,6 +866,17 @@ light/narrow Home.
 - New: shell widget tests — `tests/test_shell_widgets.py` (4: tab-strip overflow scrolling,
   both chevrons and reveal-on-activate; slider click-jump with the wheel left to the inspector;
   a hidden field taking its gap with it; the popup row following the pointer).
+- New: M4 schema and preference tests — `tests/test_engine_schema.py` (9: defaults per type,
+  coercion and fallback, required/range/choice/path validation, secret/public split, and the
+  `engines.json` round-trip for disabled ids, roots, drafts, fingerprints and a damaged file).
+- New: M4 bridge tests — `tests/test_engine_bridge.py` (7: a real child plans and runs with the
+  secret over stdin only, public settings never carry it, a changed fingerprint is refused,
+  cancellation releases the child, missing manifests are reported, interpreter mapping, and a
+  watcher starts/reports/stops).
+- New: M4 manager and form tests — `tests/test_engine_manager.py` (5: toggles rebuild the rail
+  and Home and persist, a disabled engine stays hidden after restart, extra manifest folders are
+  added and removed from the manager, the schema screen draws the manifest fields, stores only a
+  password handle, and freezes `engine:<id>` specs).
 - New: screenshot diff harness (`scripts/capture_design_lab.py`), run manually; the gate test
   runs automatically when the local prototype shots exist.
 - Manual: keyboard-only pass, 125/150/200 % DPI, light/dark, reduce motion.

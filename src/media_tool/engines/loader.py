@@ -21,9 +21,18 @@ def load_engine(record: EngineRecord) -> Any:
     if record.status != STATUS_READY:
         raise EngineLoadError(
             f"'{record.id}' is {record.status}: {record.diagnostic or 'not available'}")
+    if record.runtime == "script":
+        from .bridge import ScriptEngine, ScriptWatcher
+
+        if record.kind is EngineKind.BATCH:
+            return _checked(record, ScriptEngine(record))
+        if record.kind is EngineKind.WATCHER:
+            return _checked(record, ScriptWatcher(record))
+        raise EngineLoadError(
+            f"'{record.id}' is a one-shot tool; script tools have no bridge yet")
     if record.runtime != "native":
         raise EngineLoadError(
-            f"'{record.id}' is a {record.runtime} engine; script engines load through the bridge")
+            f"'{record.id}' uses the unknown runtime {record.runtime!r}")
 
     try:
         module = importlib.import_module(record.entry)
@@ -43,6 +52,19 @@ def load_engine(record: EngineRecord) -> Any:
         raise EngineLoadError(
             f"{record.entry} created '{engine_id}' but the manifest declares '{record.id}'")
 
+    if record.kind is EngineKind.BATCH and not is_batch_engine(engine):
+        raise EngineLoadError(f"'{record.id}' does not implement validate/plan/run")
+    if record.kind is EngineKind.WATCHER and not is_watcher_engine(engine):
+        raise EngineLoadError(f"'{record.id}' does not implement validate/start/stop")
+    return engine
+
+
+def _checked(record: EngineRecord, engine: Any) -> Any:
+    """The same id and protocol checks for a bridge engine."""
+    engine_id = getattr(engine, "id", None)
+    if engine_id != record.id:
+        raise EngineLoadError(
+            f"the bridge created '{engine_id}' but the manifest declares '{record.id}'")
     if record.kind is EngineKind.BATCH and not is_batch_engine(engine):
         raise EngineLoadError(f"'{record.id}' does not implement validate/plan/run")
     if record.kind is EngineKind.WATCHER and not is_watcher_engine(engine):

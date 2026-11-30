@@ -1,0 +1,21 @@
+{
+  "api": 1,
+  "id": "checksums",
+  "name": "Checksums",
+  "version": "1.0.0",
+  "kind": "batch",
+  "runtime": "script",
+  "entry": "checksums.py",
+  "accepts": ["file"],
+  "produces": ["text"],
+  "permissions": ["fs.read", "fs.write"],
+  "settings": {
+    "algorithm": {"type": "choice", "options": ["sha256", "sha1", "md5"], "default": "sha256",
+                  "help": "Hash written next to each source."},
+    "suffix": {"type": "text", "default": "",
+               "help": "Leave empty to use .sha256, .sha1 or .md5."},
+    "uppercase": {"type": "boolean", "default": false},
+    "overwrite": {"type": "boolean", "default": false,
+                  "help": "Replace an existing sidecar instead of reporting it."}
+  }
+}
