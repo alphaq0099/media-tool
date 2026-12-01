@@ -21,6 +21,10 @@ _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
 def _norm(path: Path) -> str:
+    try:
+        path = path.resolve()
+    except (OSError, ValueError):
+        pass
     return os.path.normcase(os.path.abspath(os.fspath(path)))
 
 
@@ -63,10 +67,15 @@ class LiveArchiveEngine:
             issues.append(Issue(f"The destination folder is missing: {destination}", Severity.ERROR))
         if (str(watch).strip() and str(destination).strip()
                 and watch.is_dir() and destination.is_dir()
-                and _inside(destination, watch)):
+                and _inside(destination, watch) and _inside(watch, destination)):
+            # A subfolder is safe: the watcher only looks at files directly in
+            # the watched folder, so it never sees archives written below it.
+            # The folder itself is not, because every new archive would arrive
+            # as a top-level file and be archived again.
             issues.append(Issue(
-                "The destination cannot be inside the watched folder: every "
-                "archive would arrive as a new file and be archived again.",
+                "The destination cannot be the watched folder itself: every "
+                "archive would arrive as a new file and be archived again. "
+                "Choose a subfolder or another folder.",
                 Severity.ERROR))
 
         fmt = str(values.get("archive_format") or "zip")

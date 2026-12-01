@@ -874,7 +874,11 @@ Rules the code enforces:
   the filled archive in `message`.
 - The password is only a `private_values` handle in the session; it is resolved to a 7z token
   while writing and forgotten in a `finally`.
-- Validation refuses a destination inside the watched folder and an encrypted CBZ.
+- Validation refuses the watched folder itself as the destination and an encrypted CBZ. A
+  destination *below* the watched folder is allowed: the watcher only looks at files directly in
+  the watched folder, so archives written into a subfolder never feed back in. Choosing the watched
+  folder in the inspector redirects the destination to an `Archives` subfolder instead of refusing
+  the choice.
 - The Activity strip merges watcher lanes and their pending counts without throttling anything.
 
 The probe shots in `artifacts/m5/` cover dark, paused, activity-log, light and narrow states.

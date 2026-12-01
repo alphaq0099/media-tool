@@ -374,7 +374,8 @@ def test_a_failed_batch_can_be_retried(tmp_path):
 # The engine manifest and the screen
 
 
-def test_engine_refuses_a_destination_inside_the_watched_folder(tmp_path):
+def test_engine_allows_a_destination_subfolder(tmp_path):
+    from media_tool.core.contracts import Severity
     from media_tool.engines import default_registry
     from media_tool.engines.builtin.live_archive import LiveArchiveEngine
 
@@ -392,8 +393,33 @@ def test_engine_refuses_a_destination_inside_the_watched_folder(tmp_path):
         "settle_seconds": 2,
     }
 
-    messages = [issue.message for issue in engine.validate(settings)]
-    assert any("cannot be inside" in message for message in messages)
+    errors = [issue.message for issue in engine.validate(settings)
+              if issue.severity is Severity.ERROR]
+    assert errors == []
+
+
+def test_engine_refuses_the_watched_folder_as_the_destination(tmp_path):
+    from media_tool.core.contracts import Severity
+    from media_tool.engines import default_registry
+    from media_tool.engines.builtin.live_archive import LiveArchiveEngine
+
+    record = default_registry().get("live_archive")
+    engine = LiveArchiveEngine(record)
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    settings = {
+        "watch_folder": str(watch),
+        "destination": str(watch),
+        "archive_format": "zip",
+        "archive_level": 0,
+        "limit_mb": 0,
+        "settle_seconds": 2,
+    }
+
+    messages = [issue.message for issue in engine.validate(settings)
+                if issue.severity is Severity.ERROR]
+    assert any("cannot be the watched folder itself" in message
+               for message in messages)
 
 
 def test_engine_refuses_encrypted_cbz(tmp_path):
@@ -486,6 +512,28 @@ def test_live_archive_screen_matches_the_watcher_lane(tmp_path, shell):
     assert view.watcher_snapshot()["state"] == "stopped"
     assert screen.hero_state.text() == "Not watching"
     assert screen.runbar.primary._text == "Start watching"
+
+
+def test_screen_redirects_the_watched_folder_to_a_subfolder(tmp_path, shell):
+    view = shell.open("live_archive")
+    screen = view.pane.screen
+    watch = tmp_path / "incoming"
+    watch.mkdir()
+
+    screen.watch_field.edit.setText(str(watch))
+    screen._watch_changed()
+    screen.destination_field.edit.setText(str(watch))
+    screen._destination_changed()
+
+    archives = watch / "Archives"
+    assert archives.is_dir()
+    assert view.state.settings["destination"] == str(archives)
+    assert screen.destination_field.edit.text() == str(archives)
+
+    # Choosing the subfolder itself changes nothing.
+    screen.destination_field.edit.setText(str(archives))
+    screen._destination_changed()
+    assert view.state.settings["destination"] == str(archives)
 
 
 def test_live_archive_never_persists_the_password(tmp_path, shell):

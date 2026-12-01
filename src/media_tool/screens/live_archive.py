@@ -10,6 +10,7 @@ only inputs; a watcher has no file table because it archives whatever arrives.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -68,6 +69,16 @@ LEVELS = (0, 1, 6, 9)
 LEVEL_LABELS = ("Store (fastest)", "Fast", "Balanced (normal)", "Maximum (slowest)")
 LEVEL_SHORT = {0: "store", 1: "fast", 6: "balanced", 9: "maximum"}
 MAX_FEED = 100
+ARCHIVE_SUBFOLDER = "Archives"
+
+
+def _same_folder(left: Path, right: Path) -> bool:
+    """True when two paths name the same folder, ignoring case on Windows."""
+    try:
+        return (os.path.normcase(os.fspath(left.resolve()))
+                == os.path.normcase(os.fspath(right.resolve())))
+    except (OSError, ValueError):
+        return False
 
 
 def _short_path(text: str, limit: int = 28) -> str:
@@ -454,7 +465,7 @@ class LiveArchiveScreen(QWidget):
         browse_destination.clicked.connect(self.browse_destination)
         source.add(browse_destination, gap=2)
         source.add(label(
-            "The destination must be outside the watched folder.",
+            "A subfolder of the watched folder is fine; the folder itself is not.",
             size=10.5, color=self.theme.text_3, wrap=True), gap=2)
 
         archive = inspector.add_group("Archive")
@@ -540,10 +551,43 @@ class LiveArchiveScreen(QWidget):
     def _watch_changed(self) -> None:
         self.settings["watch_folder"] = self.watch_field.edit.text().strip()
         self._remember()
+        self._keep_destination_out_of_watch()
 
     def _destination_changed(self) -> None:
         self.settings["destination"] = self.destination_field.edit.text().strip()
         self._remember()
+        self._keep_destination_out_of_watch()
+
+    def _keep_destination_out_of_watch(self) -> bool:
+        """Point the destination at a subfolder when the watched folder is chosen.
+
+        The watcher only looks at files directly in the watched folder, so an
+        archive written below it is never seen again. Writing into the folder
+        itself would feed every archive back in; instead of refusing the
+        choice, archives go to an ``Archives`` subfolder.
+        """
+        watch_text = str(self.settings.get("watch_folder") or "").strip()
+        destination_text = str(self.settings.get("destination") or "").strip()
+        if not watch_text or not destination_text:
+            return False
+        watch = Path(watch_text)
+        destination = Path(destination_text)
+        if not _same_folder(watch, destination) or not watch.is_dir():
+            return False
+        subfolder = watch / ARCHIVE_SUBFOLDER
+        try:
+            subfolder.mkdir(exist_ok=True)
+        except OSError as error:
+            self.view.notify("Choose another destination", str(error))
+            return False
+        self.settings["destination"] = str(subfolder)
+        self.destination_field.edit.setText(str(subfolder))
+        self._remember()
+        self.view.notify(
+            "Destination moved into a subfolder",
+            f"Archives are written to the {ARCHIVE_SUBFOLDER} subfolder, so the "
+            "watcher never archives its own output.")
+        return True
 
     def _archive_name_changed(self) -> None:
         text = self.name_field.edit.text().strip() or "Inbox"
@@ -693,6 +737,7 @@ class LiveArchiveScreen(QWidget):
         self.start()
 
     def start(self) -> None:
+        self._keep_destination_out_of_watch()
         if not self.settings.get("watch_folder") or not self.settings.get("destination"):
             self.view.notify("Choose two folders",
                              "Live Archive needs a folder to watch and a destination.")
