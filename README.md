@@ -54,7 +54,7 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe run.py
 ```
 
-After setup, you can also double-click **Start Media Tool.cmd** to launch without a Python console.
+After setup, you can also double-click **Start Media Tool.cmd** to launch without a Python console. Double-click **Start Media Tool v2.cmd** to open the v2 preview (the same as `run.py --v2`).
 
 ### Run from source on Linux
 
