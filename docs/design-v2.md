@@ -715,6 +715,9 @@ Rules the screens follow:
 - Range sliders jump to the clicked value and then drag from the pointer, instead of stepping by
   the page increment; the wheel over a slider is passed to the inspector, because scrolling the
   form must never retune a setting.
+- A switch row's note wraps inside the inspector. Notes used to set a minimum width wider than
+  the 312 px panel, which pushed fields and their popups past the window's right edge; wrapping
+  keeps every form inside the panel.
 - A group drops the 12 px gap under a field when a coupling rule hides that field, and gives
   the trailing visible field the prototype's 2 px margin, so a hidden office note or unused row
   never leaves a hole between the visible groups.
@@ -898,7 +901,7 @@ the grid.
   grouping, multi-engine tabs, duplicate engines in separate tabs, lanes running side by side,
   cancellation, real job through the shared store, activity counts, tab badge/dot,
   detach/close policy, single-instance forwarding).
-- New: screen tests — `tests/test_screens.py` (62: Images composition, draft persistence across
+- New: screen tests — `tests/test_screens.py` (63: Images composition, draft persistence across
   a pane rebuild, selection/removal, filters, preview→start→outputs end to end, reset defaults,
   Home engine chooser, drop-on-Home routing, per-tab session list; Video composition, codec/
   container coupling, remux, resize/track drafts, target-size units, the Review box, and a real
@@ -917,7 +920,8 @@ the grid.
   across a rebuild, root replacement from a drop (and files never replacing it), reset keeping
   the root, a real one-level preview→start that removes emptied parents, and selected scope
   limiting the plan to the chosen parents; every built-in engine resolving to a real screen, the
-  selected segment painting the accent, and selects ignoring a closed-list wheel).
+  selected segment painting the accent, selects ignoring a closed-list wheel, and every
+  inspector body fitting its panel so fields and popups stay inside the window).
 - New: shell widget tests — `tests/test_shell_widgets.py` (4: tab-strip overflow scrolling,
   both chevrons and reveal-on-activate; slider click-jump with the wheel left to the inspector;
   a hidden field taking its gap with it; the popup row following the pointer and the list

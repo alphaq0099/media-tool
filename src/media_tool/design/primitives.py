@@ -577,7 +577,10 @@ class SwitchRow(QWidget):
         text.setSpacing(0)
         text.addWidget(label(title, size=12.5, color=theme.text, name="SwitchTitle"))
         if note:
-            text.addWidget(label(note, size=10.5, color=theme.text_3, name="SwitchNote"))
+            # Notes wrap inside the inspector instead of widening the whole
+            # form; an unwrapped long note used to push fields past the window.
+            text.addWidget(label(note, size=10.5, color=theme.text_3,
+                                 name="SwitchNote", wrap=True))
         row.addLayout(text)
         row.addStretch(1)
         self.switch = Switch(theme, checked)

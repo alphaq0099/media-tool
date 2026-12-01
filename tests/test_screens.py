@@ -323,6 +323,23 @@ def test_every_builtin_engine_has_a_real_screen(shell):
         assert isinstance(shell.open(engine_id).pane.screen, screen_class), engine_id
 
 
+def test_every_inspector_fits_its_panel(shell):
+    """A long switch note must not push the form past the inspector edge."""
+    from PySide6.QtWidgets import QScrollArea
+
+    for engine in shell.engine_order():
+        view = shell.open(engine)
+        window = shell.window_with_session(view.state.id)
+        assert window is not None
+        window.show()
+        scroll = view.pane.findChild(QScrollArea, "InspectorScroll")
+        if scroll is None:
+            continue
+        assert pump(lambda: scroll.viewport().width() > 0), engine
+        assert (scroll.widget().minimumSizeHint().width()
+                <= scroll.viewport().width()), engine
+
+
 def test_video_screen_matches_the_session(opened_video):
     from media_tool.screens.base import readable_size
 
