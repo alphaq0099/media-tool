@@ -147,6 +147,10 @@ def test_select_follows_the_row_under_the_pointer(app):  # noqa: F811
     QApplication.processEvents()
     try:
         view = select.view()
+        popup = view.window()
+        assert popup.width() == select.width()
+        assert (popup.geometry().right()
+                == select.mapToGlobal(QPoint(select.width() - 1, 0)).x())
         index = view.model().index(1, 0)
         point = QPointF(view.visualRect(index).center())
         move = QMouseEvent(

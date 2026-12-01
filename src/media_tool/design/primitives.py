@@ -835,6 +835,15 @@ class Select(QComboBox):
         # A new list opens with no row under the pointer.
         self._delegate.hovered = -1
         super().showPopup()
+        # Some platform styles widen the popup to the longest item, which can
+        # push it past the right edge of the window. The field is already wide
+        # enough for every label, so keep the list under it.
+        popup = view.window()
+        if popup is not self.window():
+            geometry = popup.geometry()
+            if geometry.width() != self.width():
+                geometry.setWidth(self.width())
+                popup.setGeometry(geometry)
 
     def set_items(self, items: Sequence[str], *, index: int | None = None) -> None:
         """Replace the choices without announcing a change mid-update."""

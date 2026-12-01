@@ -710,7 +710,8 @@ Rules the screens follow:
   their list is closed, so scrolling the inspector can no longer rewrite a setting by accident;
   an open list still scrolls normally. In the popup, the row under the pointer paints in the
   accent tint and the current choice keeps a neutral band, so hovering always shows what a click
-  will pick.
+  will pick. The popup keeps the field's width instead of widening to its longest label, so it
+  cannot hang past the right edge of the window.
 - Range sliders jump to the clicked value and then drag from the pointer, instead of stepping by
   the page increment; the wheel over a slider is passed to the inspector, because scrolling the
   form must never retune a setting.
@@ -919,7 +920,8 @@ the grid.
   selected segment painting the accent, and selects ignoring a closed-list wheel).
 - New: shell widget tests — `tests/test_shell_widgets.py` (4: tab-strip overflow scrolling,
   both chevrons and reveal-on-activate; slider click-jump with the wheel left to the inspector;
-  a hidden field taking its gap with it; the popup row following the pointer).
+  a hidden field taking its gap with it; the popup row following the pointer and the list
+  matching the field's width).
 - New: M4 schema and preference tests — `tests/test_engine_schema.py` (9: defaults per type,
   coercion and fallback, required/range/choice/path validation, secret/public split, and the
   `engines.json` round-trip for disabled ids, roots, drafts, fingerprints and a damaged file).
