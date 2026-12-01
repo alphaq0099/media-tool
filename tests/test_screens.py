@@ -1084,6 +1084,28 @@ def test_archives_format_and_mode_coupling(opened_archives):
     assert screen.empty.isVisibleTo(screen)
 
 
+def test_archives_live_mode_opens_the_watcher_in_this_tab(opened_archives):
+    shell, view, screen = opened_archives
+    tab = view.state.tab
+    screen.mode_select.select.setCurrentIndex(ARCHIVE_MODES.index("live"))
+
+    watcher = next(item for item in shell.views.values()
+                   if item.state.tab == tab
+                   and item.state.engine_id == "live_archive")
+    assert watcher is not view
+    assert watcher.pane.screen.objectName() == "LiveArchiveScreen"
+    assert shell.workspace.tab(tab).active == watcher.state.id
+
+    # "Live" is a door, not a saved batch mode: the draft keeps its choice so
+    # coming back to Archives does not bounce straight to the watcher again.
+    assert view.state.settings.get("archive_mode", "combined") == "combined"
+    assert screen.mode_select.select.currentIndex() == ARCHIVE_MODES.index("combined")
+
+    shell.open_in_tab(tab, "archives")
+    assert view.pane.screen is screen
+    assert screen.mode_select.select.currentIndex() == ARCHIVE_MODES.index("combined")
+
+
 def test_archives_encryption_keeps_passwords_out_of_settings(opened_archives):
     from media_tool.private_values import resolve
 
@@ -1472,7 +1494,10 @@ def test_folders_preview_and_start_flatten_one_level(shell, folders_tree):
     assert screen._estimate() == "3 moves"
 
     screen.start()
-    assert pump(lambda: view.lane.status().done == 1, timeout=180)
+    # The lane reports done before the queued change signal lets the screen
+    # re-scan and adopt the flattened tree; wait for the screen, not just the lane.
+    assert pump(lambda: view.lane.status().done == 1 and screen._folders == (),
+                timeout=180)
     assert (root / "beach.jpg").is_file()
     assert (root / "sunset.jpg").is_file()
     assert (root / "report.pdf").is_file()

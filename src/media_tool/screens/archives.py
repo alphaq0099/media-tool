@@ -72,9 +72,10 @@ DEFAULTS: dict[str, Any] = {
 FORMATS = ("zip", "cbz", "7z")
 FORMAT_LABELS = ("ZIP", "CBZ — comic", "7z")
 FORMAT_SHORT = {"zip": "ZIP", "cbz": "CBZ", "7z": "7z"}
-MODES = ("combined", "separate")
-MODE_LABELS = ("One combined archive", "One archive per input")
-MODE_CRUMBS = ("One archive", "One per input")
+MODES = ("combined", "separate", "live")
+MODE_LABELS = ("One combined archive", "One archive per input",
+               "Live archive (watch folder)")
+MODE_CRUMBS = ("One archive", "One per input", "Live archive")
 LEVELS = (0, 1, 6, 9)
 LEVEL_LABELS = ("Store (fastest)", "Fast", "Balanced (normal)", "Maximum (slowest)")
 LEVEL_SHORT = ("store", "fast", "balanced", "maximum")
@@ -537,8 +538,30 @@ class ArchivesScreen(QWidget):
     def _coupling_changed(self, *_args) -> None:
         if self._updating:
             return
+        if self._mode() == "live":
+            self._open_live_archive()
+            return
         self._sync_controls()
         self._changed()
+
+    def _open_live_archive(self) -> None:
+        """Open the watcher in this tab; "live" is a door, not a saved mode.
+
+        The mode select stays on the tab's batch choice so returning to this
+        screen never bounces the user back to the watcher.
+        """
+        current = str(self.settings.get("archive_mode", "combined"))
+        index = MODES.index(current) if current in ("combined", "separate") else 0
+        self._updating = True
+        try:
+            self.mode_select.select.setCurrentIndex(index)
+        finally:
+            self._updating = False
+        self._sync_controls()
+        self._update_summary()
+        tab = str(getattr(self.view.state, "tab", ""))
+        if tab:
+            self.view.shell.open_in_tab(tab, "live_archive")
 
     def _format_changed(self, *_args) -> None:
         if self._updating:

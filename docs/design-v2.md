@@ -666,9 +666,12 @@ Rules the screens follow:
   split, extract or render subset never claims to be the source's length.
 - Archives maps onto its manifest: one combined archive or one per input, ZIP/CBZ/7z, a
   combined archive name, compression level, hidden files/folders, empty folders and exclusion
-  patterns, encryption, and destination/conflict rules. A folder is an archive root rather than
-  a scan request, so dropping or adding a folder keeps the folder itself, exactly as the legacy
-  form did. CBZ hides the encryption group and the empty-folder switch, shows the page-number
+  patterns, encryption, and destination/conflict rules. A third Mode, “Live archive (watch
+  folder)”, is a door rather than a saved batch mode: choosing it opens the Live Archive watcher
+  in the same tab and leaves the tab's batch choice untouched, so returning to Archives never
+  bounces back to the watcher. A folder is an archive root rather than a scan request, so
+  dropping or adding a folder keeps the folder itself, exactly as the legacy form did. CBZ hides
+  the encryption group and the empty-folder switch, shows the page-number
   switch, and is reduced to unencrypted/no-encrypted-names/no-empty-folders in the copy sent to
   the planner, while the visible draft keeps every choice. The number of files per selected root
   fills the Contents column from the frozen manifest (entries are counted by their root ordinal),
@@ -833,7 +836,10 @@ before and after changing its options, and the Inventory form at narrow width.
 ### 9.5 M5 Live Archive watcher (as built)
 
 Live Archive is the only `watcher` kind. It is an extra engine on Home rather than one of the
-seven rail slots; opening it in two tabs gives two independent watchers sharing one store.
+seven rail slots, and the Archives screen's Mode select lists “Live archive (watch folder)” as a
+third door: choosing it opens the watcher in the current tab, then the select falls back to that
+tab's batch mode so a return never reopens the watcher. Opening it in two tabs gives two
+independent watchers sharing one store.
 
 | Module | Responsibility |
 |---|---|
@@ -875,11 +881,11 @@ the grid.
 
 ## 10. Testing
 
-- Existing pytest suite must stay green at every milestone. Last run: 1241 passed, 7 skipped
-  (39:24 on Windows). M5 added 17 watcher tests on top of the effective 1224 at M4. The M4 run
-  added 20 tests; the store-path bridge case and the manager root case were added after collection
-  and pass with the rest (effective 1224). M3 closed at 1202 (including one timing assertion that
-  passed on its own); M2 was 1128.
+- Existing pytest suite must stay green at every milestone. Last run: 1242 passed, 7 skipped
+  (40:34 on Windows). M5 added 17 watcher tests plus the Archives Mode door test on top of the
+  effective 1224 at M4 (18 new). The M4 run added 20 tests; the store-path bridge case and the
+  manager root case were added after collection and pass with the rest (effective 1224). M3
+  closed at 1202 (including one timing assertion that passed on its own); M2 was 1128.
 - New: registry contract tests (manifest, discovery, duplicates, broken entries, hash pin) —
   `tests/test_engine_registry.py`.
 - New: style-lab tests — shell geometry at 1440/1024, compact mode, non-blank render, theme
@@ -891,7 +897,7 @@ the grid.
   grouping, multi-engine tabs, duplicate engines in separate tabs, lanes running side by side,
   cancellation, real job through the shared store, activity counts, tab badge/dot,
   detach/close policy, single-instance forwarding).
-- New: screen tests — `tests/test_screens.py` (61: Images composition, draft persistence across
+- New: screen tests — `tests/test_screens.py` (62: Images composition, draft persistence across
   a pane rebuild, selection/removal, filters, preview→start→outputs end to end, reset defaults,
   Home engine chooser, drop-on-Home routing, per-tab session list; Video composition, codec/
   container coupling, remux, resize/track drafts, target-size units, the Review box, and a real
@@ -901,15 +907,16 @@ the grid.
   Documents composition, task coupling (render/office/images-to-PDF), format lists per task,
   metadata/page drafts across a rebuild, password tokens and mismatch handling,
   selection/removal, a real merge preview→start, and split page counts staying unknown;
-  Archives composition, format/mode coupling, CBZ page rules, encryption tokens and mismatch
-  handling, drafts across a rebuild, selection/removal, and a real folder plan preview→start as
-  a verified ZIP; Rename composition, style coupling and example names, drafts across a
-  rebuild, selection/removal, a real in-place preview→start that adopts the committed names,
-  and pattern skipping; Folders composition, all/selected scope with exclusion, drafts across a
-  rebuild, root replacement from a drop (and files never replacing it), reset keeping the root,
-  a real one-level preview→start that removes emptied parents, and selected scope limiting the
-  plan to the chosen parents; every built-in engine resolving to a real screen, the selected
-  segment painting the accent, and selects ignoring a closed-list wheel).
+  Archives composition, format/mode coupling (including the Live archive door that opens the
+  watcher in the tab without saving “live” as a batch mode), CBZ page rules, encryption tokens
+  and mismatch handling, drafts across a rebuild, selection/removal, and a real folder plan
+  preview→start as a verified ZIP; Rename composition, style coupling and example names, drafts
+  across a rebuild, selection/removal, a real in-place preview→start that adopts the committed
+  names, and pattern skipping; Folders composition, all/selected scope with exclusion, drafts
+  across a rebuild, root replacement from a drop (and files never replacing it), reset keeping
+  the root, a real one-level preview→start that removes emptied parents, and selected scope
+  limiting the plan to the chosen parents; every built-in engine resolving to a real screen, the
+  selected segment painting the accent, and selects ignoring a closed-list wheel).
 - New: shell widget tests — `tests/test_shell_widgets.py` (4: tab-strip overflow scrolling,
   both chevrons and reveal-on-activate; slider click-jump with the wheel left to the inspector;
   a hidden field taking its gap with it; the popup row following the pointer).
