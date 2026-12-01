@@ -889,9 +889,9 @@ the grid.
 
 ## 10. Testing
 
-- Existing pytest suite must stay green at every milestone. Last run: 1242 passed, 7 skipped
-  (40:34 on Windows). M5 added 17 watcher tests plus the Archives Mode door test on top of the
-  effective 1224 at M4 (18 new). The M4 run added 20 tests; the store-path bridge case and the
+- Existing pytest suite must stay green at every milestone. Last run: 1245 passed, 7 skipped
+  (31:16 on Windows). M5 added 19 watcher tests plus the Archives Mode door test on top of the
+  effective 1224 at M4 (20 new). The M4 run added 20 tests; the store-path bridge case and the
   manager root case were added after collection and pass with the rest (effective 1224). M3
   closed at 1202 (including one timing assertion that passed on its own); M2 was 1128.
 - New: registry contract tests (manifest, discovery, duplicates, broken entries, hash pin) —
@@ -941,11 +941,13 @@ the grid.
   and Home and persist, a disabled engine stays hidden after restart, extra manifest folders are
   added and removed from the manager, the schema screen draws the manifest fields, stores only a
   password handle, and freezes `engine:<id>` specs).
-- New: M5 watcher tests — `tests/test_live_archive.py` (17: settle queue, write restarts the
+- New: M5 watcher tests — `tests/test_live_archive.py` (19: settle queue, write restarts the
   window, silent writes caught by the ready check, deleted files forgotten, folders skipped,
   re-offering keeps the window, clear, one archive per batch, rollover naming, size-limit batch
   split, pause keeps settling but stops archiving, stop drains, failed-batch retry, journal
-  contents, engine validation, screen/lane sync, and password-token persistence).
+  contents, engine validation (a subfolder destination is allowed, the watched folder itself is
+  refused), screen/lane sync, the destination redirect to `Archives`, and password-token
+  persistence).
 - New: screenshot diff harness (`scripts/capture_design_lab.py`), run manually; the gate test
   runs automatically when the local prototype shots exist.
 - Manual: keyboard-only pass, 125/150/200 % DPI, light/dark, reduce motion.
