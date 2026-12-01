@@ -49,11 +49,22 @@ class LaneStatus:
     queued: int = 0
     done: int = 0
     failed: int = 0
+    live_state: str = ""
+    live_pending: int = 0
+    live_done: int = 0
+    live_failed: int = 0
+    live_skipped: int = 0
+    live_bytes: int = 0
     closed: bool = False
 
     @property
     def busy(self) -> bool:
-        return self.running is not None or self.queued > 0
+        return (self.running is not None or self.queued > 0
+                or self.live_state in ("watching", "paused"))
+
+    @property
+    def live(self) -> bool:
+        return bool(self.live_state)
 
     @property
     def active(self) -> int:

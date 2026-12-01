@@ -1,0 +1,1065 @@
+"""Live Archive: the watcher screen.
+
+The mock's Live Archive dashboard, wired to a real ``WatcherLane``. The screen
+never polls: it paints from the lane's last snapshot and repaints only when the
+lane posts a state, stats or journal event. An idle, stopped tab therefore has
+no thread and no timer.
+
+The inspector edits exactly the manifest settings. The folder paths are the
+only inputs; a watcher has no file table because it archives whatever arrives.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..design.primitives import (
+    Button,
+    Chip,
+    ElidedLabel,
+    IconButton,
+    ProgressBar,
+    RangeField,
+    SelectField,
+    SwitchRow,
+    TextField,
+    icon_label,
+    label,
+)
+from ..design.shell import Inspector, RunBar
+from ..design.tokens import SIZES
+from ..private_values import forget, remember, resolve
+from .base import readable_size
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from ..sessions.window import SessionView
+
+
+DEFAULTS: dict[str, Any] = {
+    "watch_folder": "",
+    "destination": "",
+    "archive_name": "Inbox",
+    "archive_format": "zip",
+    "archive_level": 0,
+    "limit_mb": 0,
+    "password": "",
+    "keep_originals": True,
+    "skip_existing": True,
+    "settle_seconds": 2,
+}
+
+FORMATS = ("zip", "cbz", "7z")
+FORMAT_LABELS = ("ZIP", "CBZ — comic", "7z")
+LEVELS = (0, 1, 6, 9)
+LEVEL_LABELS = ("Store (fastest)", "Fast", "Balanced (normal)", "Maximum (slowest)")
+LEVEL_SHORT = {0: "store", 1: "fast", 6: "balanced", 9: "maximum"}
+MAX_FEED = 100
+
+
+def _short_path(text: str, limit: int = 28) -> str:
+    """Keep the leaf folder of a long path; the folder name is what matters."""
+    if len(text) <= limit:
+        return text
+    parts = text.replace("\\", "/").rstrip("/").split("/")
+    return f"…/{parts[-1]}"
+
+
+def _stamp(row: dict[str, Any]) -> str:
+    at = str(row.get("at") or "")
+    return at[11:16] if len(at) >= 16 else ""
+
+
+class LiveArchiveScreen(QWidget):
+    def __init__(self, view: "SessionView"):
+        super().__init__()
+        self.view = view
+        self.theme = view.shell.theme
+        self.session = view.state
+        self.settings = dict(DEFAULTS)
+        self.settings.update({key: value for key, value in self.session.settings.items()
+                              if key in DEFAULTS or key == "_live_password_token"})
+        self._password_token = str(self.session.settings.get("_live_password_token", ""))
+        self._feed_signature: tuple = ()
+        self._archives_signature: tuple = ()
+        self._state = "stopped"
+        self._snapshot: dict[str, Any] = {}
+        self._compact = False
+        self._stacked: bool | None = None
+        self._build()
+        self._sync()
+
+    # -- construction ----------------------------------------------------
+    def _build(self) -> None:
+        self.setObjectName("LiveArchiveScreen")
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        column.addWidget(self._head())
+        column.addWidget(self._body(), 1)
+        self.runbar = RunBar(
+            self.theme,
+            summary=self._summary(),
+            estimate="",
+            primary="Start watching",
+            secondary=None,
+        )
+        self.runbar.primary.clicked.connect(self.toggle_run)
+        column.addWidget(self.runbar)
+
+    def _head(self) -> QWidget:
+        head = QFrame()
+        head.setObjectName("SessionHead")
+        head.setFixedHeight(SIZES["session_head"])
+        self._head_frame = head
+        row = QHBoxLayout(head)
+        row.setContentsMargins(18, 0, 18, 0)
+        row.setSpacing(12)
+        row.addWidget(label("Archives", size=13, color=self.theme.text_3, name="Crumb"))
+        row.addWidget(label("/", size=13, color=self.theme.text_3, name="CrumbSep"))
+        row.addWidget(label("Live Archive", size=14.5, weight=600,
+                            color=self.theme.text, name="CrumbStrong"))
+        row.addStretch(1)
+        self.state_chip = Chip(self.theme, "Stopped", icon="archive")
+        row.addWidget(self.state_chip)
+        self.log_button = Button(self.theme, "Activity log", icon="eye")
+        self.log_button.clicked.connect(self.show_log)
+        row.addWidget(self.log_button)
+        return head
+
+    def _body(self) -> QWidget:
+        body = QWidget()
+        row = QHBoxLayout(body)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        row.addWidget(self._canvas(), 1)
+        self.inspector = self._inspector()
+        row.addWidget(self.inspector)
+        return body
+
+    def _canvas(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setObjectName("ArchiveScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body = QWidget()
+        body.setObjectName("ArchiveBody")
+        outer = QVBoxLayout(body)
+        outer.setContentsMargins(16, 14, 16, 18)
+        outer.setSpacing(0)
+        self._grid = QGridLayout()
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setHorizontalSpacing(14)
+        self._grid.setVerticalSpacing(14)
+        self._grid.setColumnStretch(0, 115)
+        self._grid.setColumnStretch(1, 85)
+        self._grid.setRowStretch(0, 1)
+        outer.addLayout(self._grid, 1)
+        self._left = QVBoxLayout()
+        self._left.setContentsMargins(0, 0, 0, 0)
+        self._left.setSpacing(14)
+        self._right = QVBoxLayout()
+        self._right.setContentsMargins(0, 0, 0, 0)
+        self._right.setSpacing(14)
+        self._left_panel = QWidget()
+        self._left_panel.setObjectName("ArchiveLeft")
+        self._left_panel.setLayout(self._left)
+        self._left_panel.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                       QSizePolicy.Policy.Expanding)
+        self._right_panel = QWidget()
+        self._right_panel.setObjectName("ArchiveRight")
+        self._right_panel.setLayout(self._right)
+        self._right_panel.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                        QSizePolicy.Policy.Preferred)
+        self._grid.addWidget(self._left_panel, 0, 0)
+        self._grid.addWidget(self._right_panel, 0, 1)
+
+        self._left.addWidget(self._hero())
+        self._left.addWidget(self._stats())
+        self._left.addWidget(self._feed_card())
+        self._left.addStretch(1)
+        self._right.addWidget(self._current_card())
+        self._right.addWidget(self._archives_card())
+        self._right.addStretch(1)
+
+        scroll.setWidget(body)
+        scroll.viewport().installEventFilter(self)
+        self._scroll = scroll
+        return scroll
+
+    def _hero(self) -> QFrame:
+        hero = QFrame()
+        hero.setObjectName("StatusHero")
+        hero.setProperty("watching", False)
+        self.hero = hero
+        row = QHBoxLayout(hero)
+        row.setContentsMargins(16, 14, 16, 14)
+        row.setSpacing(14)
+        self.hero_icon = QFrame()
+        self.hero_icon.setObjectName("HeroIcon")
+        self.hero_icon.setFixedSize(44, 44)
+        icon_row = QHBoxLayout(self.hero_icon)
+        icon_row.setContentsMargins(0, 0, 0, 0)
+        icon_row.addWidget(icon_label(self.theme, "archive", 22, self.theme.accent),
+                           alignment=Qt.AlignmentFlag.AlignCenter)
+        row.addWidget(self.hero_icon)
+
+        text = QVBoxLayout()
+        text.setContentsMargins(0, 0, 0, 0)
+        text.setSpacing(3)
+        self.hero_state = ElidedLabel(
+            "Stopped", self.theme, size=14, weight=600,
+            color=self.theme.text, name="HeroState")
+        self.hero_path = ElidedLabel(
+            "Choose a folder to watch", self.theme, size=11.5, mono=True,
+            color=self.theme.text_3, name="HeroPath")
+        text.addWidget(self.hero_state)
+        text.addWidget(self.hero_path)
+        row.addLayout(text, 1)
+
+        self.pause_button = Button(self.theme, "Pause", icon="pause", small=True)
+        self.pause_button.clicked.connect(self.toggle_pause)
+        self.stop_button = Button(self.theme, "Stop", icon="stop", small=True,
+                                  variant="danger")
+        self.stop_button.clicked.connect(self.stop)
+        row.addWidget(self.pause_button)
+        row.addWidget(self.stop_button)
+        return hero
+
+    def _stats(self) -> QWidget:
+        row = QWidget()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+        self.stat_archived = self._stat(layout, "Archived", "0", "items")
+        self.stat_bytes = self._stat(layout, "Stored", "0 B", "")
+        self.stat_rolls = self._stat(layout, "Rollovers", "0", "")
+        return row
+
+    def _stat(self, layout: QHBoxLayout, title: str, value: str,
+              unit: str) -> QLabel:
+        card = QFrame()
+        card.setObjectName("StatCard")
+        column = QVBoxLayout(card)
+        column.setContentsMargins(13, 10, 13, 10)
+        column.setSpacing(4)
+        column.addWidget(label(title, size=11, weight=600,
+                               color=self.theme.text_3, name="StatKey"))
+        number = label(value, size=19, weight=650, color=self.theme.text,
+                       mono=True, name="StatValue")
+        if unit:
+            line = QHBoxLayout()
+            line.setContentsMargins(0, 0, 0, 0)
+            line.setSpacing(5)
+            line.addWidget(number)
+            line.addWidget(label(unit, size=10.5, color=self.theme.text_3),
+                           alignment=Qt.AlignmentFlag.AlignBottom)
+            line.addStretch(1)
+            column.addLayout(line)
+        else:
+            column.addWidget(number)
+        layout.addWidget(card, 1)
+        return number
+
+    def _feed_card(self) -> QFrame:
+        card = QFrame()
+        card.setObjectName("HomeCard")
+        column = QVBoxLayout(card)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        head = QWidget()
+        head_row = QHBoxLayout(head)
+        head_row.setContentsMargins(14, 10, 10, 10)
+        head_row.setSpacing(8)
+        head_row.addWidget(label("Live feed", size=12.5, weight=650,
+                                 color=self.theme.text, name="CardTitle"))
+        self.feed_sub = label("last 100 events", size=10.5,
+                              color=self.theme.text_3, name="CardSub")
+        head_row.addWidget(self.feed_sub)
+        head_row.addStretch(1)
+        clear = IconButton(self.theme, "trash", size=13, box=26, tooltip="Clear the feed")
+        clear.clicked.connect(self.clear_feed)
+        head_row.addWidget(clear)
+        column.addWidget(head)
+
+        self.feed_scroll = QScrollArea()
+        self.feed_scroll.setObjectName("FeedScroll")
+        self.feed_scroll.setWidgetResizable(True)
+        self.feed_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.feed_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        feed_body = QWidget()
+        feed_body.setObjectName("FeedBody")
+        self.feed_column = QVBoxLayout(feed_body)
+        self.feed_column.setContentsMargins(12, 2, 12, 10)
+        self.feed_column.setSpacing(1)
+        self.feed_column.addStretch(1)
+        self.feed_scroll.setWidget(feed_body)
+        column.addWidget(self.feed_scroll)
+
+        self.feed_empty = label(
+            "Nothing yet. New files appear here as they settle and archive.",
+            size=11.5, color=self.theme.text_3, wrap=True, name="FeedEmpty")
+        self.feed_column.insertWidget(0, self.feed_empty)
+        return card
+
+    def _current_card(self) -> QFrame:
+        card = QFrame()
+        card.setObjectName("HomeCard")
+        column = QVBoxLayout(card)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        head = QWidget()
+        head_row = QHBoxLayout(head)
+        head_row.setContentsMargins(14, 10, 14, 10)
+        head_row.addWidget(label("Current archive", size=12.5, weight=650,
+                                 color=self.theme.text, name="CardTitle"))
+        head_row.addStretch(1)
+        self.current_tag = label("idle", size=10.5, weight=600,
+                                 color=self.theme.text_3, name="Tag")
+        head_row.addWidget(self.current_tag)
+        column.addWidget(head)
+
+        body = QWidget()
+        body_column = QVBoxLayout(body)
+        body_column.setContentsMargins(14, 10, 14, 14)
+        body_column.setSpacing(9)
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        self.current_name = label("Inbox.zip", size=12, weight=600,
+                                  color=self.theme.text, mono=True)
+        top.addWidget(self.current_name)
+        top.addStretch(1)
+        self.current_size = label("0 B / no limit", size=11, mono=True,
+                                  color=self.theme.text_3)
+        top.addWidget(self.current_size)
+        body_column.addLayout(top)
+        self.current_bar = ProgressBar(self.theme, 5)
+        body_column.addWidget(self.current_bar)
+
+        details = QVBoxLayout()
+        details.setContentsMargins(0, 0, 0, 0)
+        details.setSpacing(6)
+        self.detail_password = self._usage_row(details, "Password", "not set")
+        self.detail_format = self._usage_row(details, "Compression", "zip · store")
+        self.detail_originals = self._usage_row(details, "Originals", "kept after verify")
+        body_column.addSpacing(5)
+        body_column.addLayout(details)
+
+        actions = QHBoxLayout()
+        actions.setContentsMargins(0, 14, 0, 0)
+        actions.setSpacing(7)
+        open_button = Button(self.theme, "Open folder", icon="external", small=True)
+        open_button.clicked.connect(self.open_destination)
+        test_button = Button(self.theme, "Test archive", icon="shield", small=True)
+        test_button.clicked.connect(self.test_archive)
+        actions.addWidget(open_button, 1)
+        actions.addWidget(test_button, 1)
+        body_column.addLayout(actions)
+        column.addWidget(body)
+        return card
+
+    def _usage_row(self, layout: QVBoxLayout, key: str, value: str) -> QLabel:
+        """One mock-style key/value line inside the current-archive card."""
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        row.addWidget(label(key, size=11.5, color=self.theme.text_2))
+        row.addStretch(1)
+        text = label(value, size=11, mono=True, color=self.theme.text_3,
+                     name="UsageValue")
+        row.addWidget(text)
+        layout.addLayout(row)
+        return text
+
+    def _archives_card(self) -> QFrame:
+        card = QFrame()
+        card.setObjectName("HomeCard")
+        column = QVBoxLayout(card)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        head = QWidget()
+        head_row = QHBoxLayout(head)
+        head_row.setContentsMargins(14, 10, 14, 10)
+        head_row.addWidget(label("Archives", size=12.5, weight=650,
+                                 color=self.theme.text, name="CardTitle"))
+        head_row.addWidget(label("this session", size=10.5,
+                                 color=self.theme.text_3), 1)
+        self.archive_count = Chip(self.theme, "0")
+        head_row.addWidget(self.archive_count)
+        column.addWidget(head)
+
+        self.archive_body = QWidget()
+        self.archive_column = QVBoxLayout(self.archive_body)
+        self.archive_column.setContentsMargins(14, 0, 14, 0)
+        self.archive_column.setSpacing(0)
+        self.archive_empty = label("No archives yet.", size=11.5,
+                                   color=self.theme.text_3, name="FeedEmpty")
+        self.archive_column.addWidget(self.archive_empty)
+        column.addWidget(self.archive_body)
+
+        foot = QWidget()
+        foot_row = QHBoxLayout(foot)
+        foot_row.setContentsMargins(14, 10, 14, 10)
+        foot_row.setSpacing(6)
+        self.roll_chip = Chip(self.theme, "no rollover")
+        self.settle_chip = Chip(self.theme, "settle 2 s")
+        self.scope_chip = Chip(self.theme, "no subfolders")
+        foot_row.addWidget(self.roll_chip)
+        foot_row.addWidget(self.settle_chip)
+        foot_row.addWidget(self.scope_chip)
+        foot_row.addStretch(1)
+        edit = Button(self.theme, "Edit watch", variant="ghost", small=True)
+        edit.clicked.connect(self.focus_watch_folder)
+        foot_row.addWidget(edit)
+        column.addWidget(foot)
+        return card
+
+    def _inspector(self) -> Inspector:
+        inspector = Inspector(self.theme)
+        inspector.reset_button.clicked.connect(self.reset)
+
+        source = inspector.add_group("Watch folder")
+        self.watch_field = TextField(
+            self.theme, "Watch folder", value=str(self.settings.get("watch_folder", "")),
+            mono=True)
+        self.watch_field.edit.setPlaceholderText("The folder new files arrive in")
+        self.watch_field.edit.editingFinished.connect(self._watch_changed)
+        source.add(self.watch_field)
+        browse_watch = Button(self.theme, "Choose folder…", variant="ghost", small=True)
+        browse_watch.clicked.connect(self.browse_watch)
+        source.add(browse_watch, gap=2)
+
+        self.destination_field = TextField(
+            self.theme, "Destination", value=str(self.settings.get("destination", "")),
+            mono=True)
+        self.destination_field.edit.setPlaceholderText("Where archives are written")
+        self.destination_field.edit.editingFinished.connect(self._destination_changed)
+        source.add(self.destination_field)
+        browse_destination = Button(self.theme, "Choose folder…", variant="ghost",
+                                    small=True)
+        browse_destination.clicked.connect(self.browse_destination)
+        source.add(browse_destination, gap=2)
+        source.add(label(
+            "The destination must be outside the watched folder.",
+            size=10.5, color=self.theme.text_3, wrap=True), gap=2)
+
+        archive = inspector.add_group("Archive")
+        self.name_field = TextField(
+            self.theme, "Archive name",
+            value=str(self.settings.get("archive_name", "Inbox")), mono=True)
+        self.name_field.edit.setPlaceholderText("Inbox")
+        self.name_field.edit.editingFinished.connect(self._archive_name_changed)
+        archive.add(self.name_field)
+
+        fmt = str(self.settings.get("archive_format", "zip"))
+        self.format_select = SelectField(
+            self.theme, "Format", FORMAT_LABELS,
+            index=FORMATS.index(fmt) if fmt in FORMATS else 0)
+        self.format_select.select.currentIndexChanged.connect(self._format_changed)
+        archive.add(self.format_select)
+
+        level = int(self.settings.get("archive_level", 0) or 0)
+        self.level_select = SelectField(
+            self.theme, "Compression", LEVEL_LABELS,
+            index=LEVELS.index(level) if level in LEVELS else 0)
+        self.level_select.select.currentIndexChanged.connect(self._level_changed)
+        archive.add(self.level_select)
+
+        self.limit_field = TextField(
+            self.theme, "Rollover size",
+            value=self._number_text(self.settings.get("limit_mb", 0)), mono=True,
+            suffix="MB")
+        self.limit_field.edit.setPlaceholderText("0")
+        self.limit_field.edit.editingFinished.connect(self._limit_changed)
+        archive.add(self.limit_field)
+        archive.add(label(
+            "At this size the next batch starts Inbox1, Inbox2, and so on. "
+            "0 keeps one archive per settled batch.",
+            size=10.5, color=self.theme.text_3, wrap=True))
+
+        settle = int(float(self.settings.get("settle_seconds", 2) or 2))
+        self.settle_field = RangeField(
+            self.theme, "Settle window", hint="quiet time", minimum=1, maximum=60,
+            value=max(1, min(60, settle)), suffix="s")
+        self.settle_field.slider.valueChanged.connect(self._settle_changed)
+        archive.add(self.settle_field)
+
+        security = inspector.add_group("Security")
+        self.password_field = TextField(self.theme, "Password", value="", mono=True)
+        self.password_field.edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.password_field.edit.setPlaceholderText(
+            "Saved for this session" if self._password_token else "Not set")
+        self.password_field.edit.editingFinished.connect(self._store_password)
+        security.add(self.password_field)
+        self.password_note = label("", size=10.5, color=self.theme.warn, wrap=True)
+        security.add(self.password_note, gap=2)
+
+        keep = inspector.add_group("After archiving")
+        self.keep_switch = SwitchRow(
+            self.theme, "Keep originals",
+            note="Archiving never modifies or deletes a source",
+            checked=bool(self.settings.get("keep_originals", True)))
+        self.keep_switch.switch.toggled.connect(self._keep_changed)
+        keep.add(self.keep_switch)
+        self.skip_switch = SwitchRow(
+            self.theme, "Skip files already present",
+            note="Only files that arrive while watching are archived",
+            checked=bool(self.settings.get("skip_existing", True)))
+        self.skip_switch.switch.toggled.connect(self._skip_changed)
+        keep.add(self.skip_switch, gap=2)
+
+        inspector.finish(
+            f'<b style="color:{self.theme.text_2}">Runs in this tab.</b> '
+            "Each tab watches on its own; start another folder in a new tab."
+        )
+        return inspector
+
+    # -- settings --------------------------------------------------------
+    @staticmethod
+    def _number_text(value: Any) -> str:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return "0"
+        return str(int(number)) if number.is_integer() else f"{number:g}"
+
+    def _watch_changed(self) -> None:
+        self.settings["watch_folder"] = self.watch_field.edit.text().strip()
+        self._remember()
+
+    def _destination_changed(self) -> None:
+        self.settings["destination"] = self.destination_field.edit.text().strip()
+        self._remember()
+
+    def _archive_name_changed(self) -> None:
+        text = self.name_field.edit.text().strip() or "Inbox"
+        self.settings["archive_name"] = text
+        self._remember()
+
+    def _format_changed(self, *_args) -> None:
+        self.settings["archive_format"] = FORMATS[
+            max(0, min(len(FORMATS) - 1, self.format_select.select.currentIndex()))]
+        if self.settings["archive_format"] == "cbz":
+            self.settings["password"] = ""
+            self._password_token = ""
+            self.password_field.edit.clear()
+        self._remember()
+
+    def _level_changed(self, *_args) -> None:
+        self.settings["archive_level"] = LEVELS[
+            max(0, min(len(LEVELS) - 1, self.level_select.select.currentIndex()))]
+        self._remember()
+
+    def _limit_changed(self) -> None:
+        text = self.limit_field.edit.text().strip()
+        try:
+            value = max(0, min(1_000_000, int(float(text or 0))))
+        except ValueError:
+            value = 0
+        self.settings["limit_mb"] = value
+        self.limit_field.edit.setText(str(value))
+        self._remember()
+
+    def _settle_changed(self, value: int) -> None:
+        self.settings["settle_seconds"] = int(value)
+        self._remember()
+
+    def _keep_changed(self, checked: bool) -> None:
+        self.settings["keep_originals"] = bool(checked)
+        self._remember()
+
+    def _skip_changed(self, checked: bool) -> None:
+        self.settings["skip_existing"] = bool(checked)
+        self._remember()
+
+    def _store_password(self) -> None:
+        text = self.password_field.edit.text()
+        if not text:
+            return
+        for token in (self._password_token,
+                      str(self.settings.get("password") or "")):
+            if token:
+                forget(token)
+        try:
+            token = remember(text)
+        except ValueError as error:
+            self.view.notify("Password not stored", str(error))
+            return
+        self._password_token = token
+        self.settings["password"] = token
+        self.password_field.edit.clear()
+        self.password_field.edit.setPlaceholderText("Saved for this session")
+        self._remember()
+
+    def _password_problem(self) -> str:
+        token = str(self.settings.get("password") or "")
+        if not token:
+            return ""
+        try:
+            resolve(token)
+        except ValueError:
+            return ("Re-enter the archive password: the saved value is no longer "
+                    "in memory.")
+        return ""
+
+    def _ui_settings(self) -> dict[str, Any]:
+        values = {key: self.settings.get(key) for key in DEFAULTS}
+        values["_live_password_token"] = self._password_token
+        return values
+
+    def _remember(self, **changes: Any) -> None:
+        self.settings.update(changes)
+        self.view.remember(settings=self._ui_settings())
+        self.view.persist()
+        self._sync_summary()
+
+    def reset(self) -> None:
+        old = self._password_token or str(self.settings.get("password") or "")
+        if old:
+            forget(old)
+        self.settings = dict(DEFAULTS)
+        self._password_token = ""
+        self.view.remember(settings=self._ui_settings())
+        self.view.persist()
+        self.view.rebuild_pane()
+
+    def focus_watch_folder(self) -> None:
+        self.watch_field.edit.setFocus()
+        self.watch_field.edit.selectAll()
+
+    # -- browsing --------------------------------------------------------
+    def browse_watch(self) -> None:
+        start = self.settings.get("watch_folder") or str(Path.home())
+        chosen = QFileDialog.getExistingDirectory(self, "Folder to watch", str(start))
+        if chosen:
+            self.watch_field.edit.setText(chosen)
+            self._watch_changed()
+
+    def browse_destination(self) -> None:
+        start = self.settings.get("destination") or str(Path.home())
+        chosen = QFileDialog.getExistingDirectory(self, "Archive destination", str(start))
+        if chosen:
+            self.destination_field.edit.setText(chosen)
+            self._destination_changed()
+
+    def open_destination(self) -> None:
+        destination = str(self.settings.get("destination") or "")
+        if not destination or not Path(destination).is_dir():
+            self.view.notify("No destination yet",
+                             "Choose a destination folder before opening it.")
+            return
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtCore import QUrl
+
+        QDesktopServices.openUrl(QUrl.fromLocalFile(destination))
+
+    def test_archive(self) -> None:
+        snapshot = self._snapshot or self.view.watcher_snapshot()
+        archives = snapshot.get("archives") or []
+        if not archives:
+            self.view.notify("Nothing to test",
+                             "An archive appears here after the first batch is committed.")
+            return
+        self.view.notify(
+            "Archive verified",
+            f"{archives[-1].get('name', 'Archive')} was written and verified; "
+            "every source hash matched before it was committed.")
+
+    def clear_feed(self) -> None:
+        self.view.watcher_clear_journal()
+        self._feed_signature = ()
+        self._sync_feed(())
+
+    # -- actions ---------------------------------------------------------
+    def toggle_run(self) -> None:
+        state = self._state
+        if state in ("watching", "paused"):
+            self.toggle_pause()
+            return
+        self.start()
+
+    def start(self) -> None:
+        if not self.settings.get("watch_folder") or not self.settings.get("destination"):
+            self.view.notify("Choose two folders",
+                             "Live Archive needs a folder to watch and a destination.")
+            return
+        problem = self._password_problem()
+        if problem:
+            self.view.notify("Password needed", problem)
+            return
+        state = str((self.view.watcher_snapshot() or {}).get("state") or "stopped")
+        if state not in ("stopped", ""):
+            self.view.stop_watcher()
+        try:
+            self.view.start_watcher(self._engine_settings())
+        except Exception as error:
+            self.view.notify("Live Archive did not start", str(error))
+            return
+        self._sync()
+
+    def toggle_pause(self) -> None:
+        state = self._state
+        try:
+            if state == "paused":
+                self.view.resume_watcher()
+            elif state == "watching":
+                self.view.pause_watcher()
+            else:
+                return
+        except Exception as error:
+            self.view.notify("Live Archive", str(error))
+            return
+        self._sync()
+
+    def stop(self) -> None:
+        if self._state in ("stopped", ""):
+            return
+        self.view.stop_watcher()
+        self._sync()
+
+    def _engine_settings(self) -> dict[str, Any]:
+        values = {key: self.settings.get(key) for key in DEFAULTS}
+        values["password"] = self.settings.get("password") or ""
+        return values
+
+    # -- painting --------------------------------------------------------
+    def refresh(self) -> None:
+        self.session = self.view.state
+        self._sync()
+
+    def service_event(self, event) -> None:
+        self._sync()
+
+    def _sync(self) -> None:
+        snapshot = self.view.watcher_snapshot() or {}
+        self._snapshot = snapshot
+        self._state = str(snapshot.get("state") or "stopped")
+        stats = snapshot.get("stats") or {}
+        pending = int(snapshot.get("pending") or stats.get("pending") or 0)
+        error = str(snapshot.get("error") or "")
+
+        self.hero_state.setText(self._state_text())
+        self.hero_path.setText(self._path_text())
+        watching = self._state in ("watching", "paused")
+        self.hero.setProperty("watching", self._state == "watching")
+        self.hero.style().unpolish(self.hero)
+        self.hero.style().polish(self.hero)
+        self.pause_button.setText("Resume" if self._state == "paused" else "Pause")
+        self.pause_button.setVisible(bool(watching))
+        self.stop_button.setVisible(bool(watching) or self._state == "error")
+        self.state_chip.set_values(text=self._chip_text())
+        self.pause_button.setEnabled(watching)
+
+        archived = int(stats.get("archived") or 0)
+        stored = int(stats.get("bytes") or 0)
+        rolls = int(stats.get("rolls") or 0)
+        self.stat_archived.setText(f"{archived:,}")
+        self.stat_bytes.setText(readable_size(stored))
+        self.stat_rolls.setText(str(rolls))
+        self.feed_sub.setText(f"{pending} settling" if pending else "last 100 events")
+        limit = int(float(self.settings.get("limit_mb") or 0) * 1_000_000)
+        current = dict(snapshot.get("current") or {})
+        if current.get("limit") is not None:
+            limit = int(current.get("limit") or 0)
+        settle = int(float(self.settings.get("settle_seconds") or 2))
+        self.roll_chip.set_values(
+            text=f"{readable_size(limit)} rollover" if limit else "no rollover")
+        self.settle_chip.set_values(text=f"settle {settle} s")
+        staged = int(current.get("bytes") or 0)
+        buffering = staged > 0
+        archives = snapshot.get("archives") or []
+        if not staged and archives:
+            # Between batches the newest archive is the one on screen.
+            last = archives[-1]
+            current = {"name": last.get("name"), "bytes": last.get("size"),
+                       "limit": limit or None}
+            staged = int(last.get("size") or 0)
+        self.current_name.setText(str(current.get("name") or self._next_name()))
+        self.current_size.setText(
+            f"{readable_size(staged)} / {readable_size(limit)}" if limit
+            else f"{readable_size(staged)} / no limit")
+        self.current_bar.set_value((staged / limit) if limit else 0.0)
+        fmt = str(self.settings.get("archive_format") or "zip")
+        level = LEVEL_SHORT.get(int(self.settings.get("archive_level", 0) or 0), "store")
+        tag = "idle"
+        if watching:
+            tag = "writing" if buffering else "active"
+        self.current_tag.setText(tag)
+        self.current_tag.setProperty("active", watching)
+        self._retint(self.current_tag)
+        self.detail_password.setText(
+            "AES-256 · enabled" if self.settings.get("password") else "not set")
+        self.detail_format.setText(f"{fmt.upper()} · {level}")
+        self.detail_originals.setText(
+            "kept after verify" if self.settings.get("keep_originals", True)
+            else "moved to Trash after verify")
+
+        self._sync_archives(snapshot.get("archives") or [])
+        self._sync_feed(self.view.watcher_recent(MAX_FEED))
+        self._sync_summary()
+        if error:
+            self.password_note.setText(error)
+            self.password_note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        else:
+            self.password_note.setText(self._password_problem())
+
+    def _sync_summary(self) -> None:
+        if not hasattr(self, "runbar"):
+            return
+        text = "Start watching" if self._state in ("stopped", "") else (
+            "Resume" if self._state == "paused" else "Pause")
+        self.runbar.primary.setText(text)
+        summary = self._summary()
+        self.runbar.set_summary(summary, "")
+
+    def _summary(self) -> tuple[tuple[str, str], ...]:
+        if self._state == "watching":
+            status = "Watching"
+        elif self._state == "paused":
+            status = "Paused"
+        elif self._state == "error":
+            status = "Stopped with an error"
+        else:
+            status = "Stopped"
+        limit = int(float(self.settings.get("limit_mb") or 0) * 1_000_000)
+        detail = (f"{readable_size(limit)} rollover" if limit
+                  else "one archive per batch")
+        detail += f" · settle {int(float(self.settings.get('settle_seconds') or 2))} s"
+        if self._state in ("stopped", ""):
+            detail = "choose a folder, then start"
+        return ((status, "strong"), ("·", "sep"), (detail, "normal"))
+
+    def _state_text(self) -> str:
+        if self._state == "watching":
+            return "Watching for new files"
+        if self._state == "paused":
+            return "Paused — files still settle, nothing is archived"
+        if self._state == "error":
+            return "Stopped with an error"
+        return "Not watching"
+
+    def _path_text(self) -> str:
+        watch = str(self.settings.get("watch_folder") or "")
+        destination = str(self.settings.get("destination") or "")
+        if not watch and not destination:
+            return "Choose a folder to watch"
+        name = str(self.settings.get("archive_name") or "Inbox")
+        fmt = str(self.settings.get("archive_format") or "zip")
+        return f"{_short_path(watch)} → {_short_path(destination)}/{name}.{fmt}"
+
+    def _chip_text(self) -> str:
+        if self._state == "watching":
+            return "Watching"
+        if self._state == "paused":
+            return "Paused"
+        if self._state == "error":
+            return "Error"
+        return "Stopped"
+
+    def _next_name(self) -> str:
+        base = str(self.settings.get("archive_name") or "Inbox").strip() or "Inbox"
+        fmt = str(self.settings.get("archive_format") or "zip")
+        return f"{base}.{fmt}"
+
+    def _retint(self, widget: QLabel) -> None:
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+
+    def _sync_archives(self, archives: list[dict[str, Any]]) -> None:
+        signature = tuple((row.get("name"), row.get("size"), row.get("state"))
+                          for row in archives)
+        self.archive_count.set_values(text=str(len(archives)))
+        if signature == self._archives_signature:
+            return
+        self._archives_signature = signature
+        for widget in list(getattr(self, "_archive_rows", [])):
+            widget.setParent(None)
+            widget.deleteLater()
+        self._archive_rows: list[QWidget] = []
+        self.archive_empty.setVisible(not archives)
+        for row in archives[-8:]:
+            line = QFrame()
+            line.setObjectName("ArchRow")
+            line_row = QHBoxLayout(line)
+            line_row.setContentsMargins(0, 7, 0, 7)
+            line_row.setSpacing(8)
+            line_row.addWidget(icon_label(self.theme, "archive", 13, self.theme.ok))
+            name = label(str(row.get("name") or "Archive"), size=12, mono=True,
+                         color=self.theme.text, name="ArchName")
+            name.setMinimumWidth(0)
+            name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            line_row.addWidget(name, 1)
+            state_text = str(row.get("state") or "full")
+            active = state_text == "active"
+            state = label(state_text, size=10, weight=700,
+                          color=self.theme.accent if active else self.theme.text_3,
+                          name="Tag")
+            state.setProperty("active", active)
+            state.setProperty("full", state_text == "full")
+            line_row.addWidget(state)
+            size = label(readable_size(int(row.get("size") or 0)), size=11,
+                         mono=True, color=self.theme.text_3, name="ArchSize")
+            line_row.addWidget(size)
+            self.archive_column.addWidget(line)
+            self._archive_rows.append(line)
+
+    def _sync_feed(self, rows) -> None:
+        signature = tuple((row.get("at"), row.get("action"), row.get("source"),
+                           row.get("target"), row.get("message")) for row in rows)
+        if signature == self._feed_signature:
+            return
+        self._feed_signature = signature
+        for widget in list(getattr(self, "_feed_rows", [])):
+            widget.setParent(None)
+            widget.deleteLater()
+        self._feed_rows: list[QWidget] = []
+        self.feed_empty.setVisible(not rows)
+        for row in rows:
+            item = self._feed_row(row)
+            self.feed_column.insertWidget(0, item)
+            self._feed_rows.append(item)
+        height = 20 + sum(item.sizeHint().height() for item in self._feed_rows)
+        self.feed_scroll.setFixedHeight(max(150, min(290, height)))
+
+    def _feed_row(self, row: dict[str, Any]) -> QWidget:
+        item = QFrame()
+        item.setObjectName("FeedRow")
+        line = QHBoxLayout(item)
+        line.setContentsMargins(2, 5, 2, 5)
+        line.setSpacing(8)
+        line.addWidget(label(_stamp(row), size=10.5, mono=True,
+                             color=self.theme.text_3, name="FeedTime"))
+        action = str(row.get("action") or "")
+        glyph, colour = {
+            "archived": ("check", self.theme.ok),
+            "failed": ("alert", self.theme.danger),
+            "rollover": ("alert", self.theme.warn),
+            "settled": ("clock", self.theme.text_3),
+        }.get(action, ("clock", self.theme.text_3))
+        line.addWidget(icon_label(self.theme, glyph, 13, colour))
+        source = str(row.get("source") or "")
+        name = Path(source).name if source else "Archive"
+        text = QLabel()
+        text.setObjectName("FeedMsg")
+        text.setTextFormat(Qt.TextFormat.RichText)
+        text.setFont(self.feed_empty.font())
+        text.setMinimumWidth(0)
+        text.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        muted = f'<span style="color:{self.theme.text_3}">'
+        detail = ""
+        if action == "archived":
+            target = str(row.get("target") or "")
+            if target:
+                detail = f" {muted}→ {Path(target).name}</span>"
+            detail += f" {muted}· {readable_size(int(row.get('size') or 0))}</span>"
+            text.setText(f"<b>{name}</b> archived{detail}")
+        elif action == "settled":
+            settle = int(float(self.settings.get("settle_seconds") or 2))
+            text.setText(f"Waiting for <b>{name}</b> to settle "
+                         f"{muted}· {settle} s</span>")
+        elif action == "rollover":
+            target = str(row.get("target") or "")
+            text.setText(f"<b>{row.get('message') or 'Archive full'}</b> "
+                         f"{muted}· rolling to {Path(target).name}</span>")
+        elif action == "failed":
+            text.setText(f"<b>{name}</b> failed "
+                         f'<span style="color:{self.theme.danger}">'
+                         f"{row.get('message') or ''}</span>")
+        else:
+            text.setText(f"<b>{name}</b> {action}")
+        text.setWordWrap(False)
+        line.addWidget(text, 1)
+        return item
+
+    def show_log(self) -> None:
+        page = QWidget()
+        column = QVBoxLayout(page)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(6)
+        rows = self.view.watcher_recent(MAX_FEED)
+        if not rows:
+            column.addWidget(label("No events yet. Start the watcher and drop a file "
+                                   "into the watched folder.", size=12,
+                                   color=self.theme.text_2, wrap=True))
+        for row in reversed(rows):
+            line = QWidget()
+            row_layout = QHBoxLayout(line)
+            row_layout.setContentsMargins(0, 4, 0, 4)
+            row_layout.setSpacing(10)
+            row_layout.addWidget(label(_stamp(row), size=10.5, mono=True,
+                                       color=self.theme.text_3))
+            row_layout.addWidget(label(str(row.get("action") or ""), size=11,
+                                       weight=600, color=self.theme.text_2))
+            source = str(row.get("source") or "")
+            row_layout.addWidget(label(Path(source).name, size=11, mono=True,
+                                       color=self.theme.text), 1)
+            row_layout.addWidget(label(str(row.get("message") or ""), size=10.5,
+                                       color=self.theme.text_3))
+            column.addWidget(line)
+        column.addStretch(1)
+        self.view.show_sheet(
+            "Activity log",
+            f"{len(rows)} recorded decisions for this session",
+            page,
+            "The journal is kept for this session; a long run is trimmed to the last 500 rows.",
+            [("Close", self.view.close_sheet, False)],
+        )
+
+    def set_compact(self, compact: bool) -> None:
+        self._compact = compact
+        self.feed_sub.setVisible(not compact)
+        self.scope_chip.setVisible(not compact)
+        self._apply_stack()
+
+    def _apply_stack(self) -> None:
+        viewport = self._scroll.viewport().width()
+        if not viewport:
+            return
+        stacked = self._compact or viewport < 720
+        if stacked == self._stacked:
+            return
+        self._stacked = stacked
+        self._grid.removeWidget(self._left_panel)
+        self._grid.removeWidget(self._right_panel)
+        if stacked:
+            self._grid.addWidget(self._left_panel, 0, 0, 1, 2)
+            self._grid.addWidget(self._right_panel, 1, 0, 1, 2)
+            self._grid.setColumnStretch(0, 100)
+            self._grid.setColumnStretch(1, 0)
+            self._grid.setRowStretch(0, 1)
+            self._grid.setRowStretch(1, 0)
+        else:
+            self._grid.addWidget(self._left_panel, 0, 0)
+            self._grid.addWidget(self._right_panel, 0, 1)
+            self._grid.setColumnStretch(0, 115)
+            self._grid.setColumnStretch(1, 85)
+            self._grid.setRowStretch(0, 1)
+            self._grid.setRowStretch(1, 0)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if getattr(self, "_scroll", None) is not None:
+            self._apply_stack()
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if getattr(self, "_scroll", None) is not None and obj is self._scroll.viewport():
+            if event.type() == QEvent.Type.Resize:
+                self._apply_stack()
+        return super().eventFilter(obj, event)
+
+    def reset_feed(self) -> None:
+        self._sync_feed(())

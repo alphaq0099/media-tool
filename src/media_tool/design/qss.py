@@ -180,6 +180,34 @@ QPushButton#GhostSmall:disabled {
     background: transparent;
     color: %(text_3)s;
 }
+QPushButton#Danger {
+    background: transparent;
+    border: 1px solid %(danger_line)s;
+    border-radius: 8px;
+    color: %(danger)s;
+    padding: 0 12px;
+    font-weight: 600;
+}
+QPushButton#Danger:hover {
+    background: %(danger_soft)s;
+    border-color: %(danger)s;
+}
+QPushButton#DangerSmall {
+    background: transparent;
+    border: none;
+    border-radius: 7px;
+    color: %(danger)s;
+    padding: 0 10px;
+}
+QPushButton#DangerSmall:hover {
+    background: %(danger_soft)s;
+}
+QPushButton#Danger:disabled,
+QPushButton#DangerSmall:disabled {
+    background: transparent;
+    border-color: %(border)s;
+    color: %(text_3)s;
+}
 QPushButton#RowRemove {
     background: transparent;
     border: none;
@@ -494,6 +522,102 @@ QFrame#SessionCard {
     border-radius: 10px;
 }
 
+/* ---------- live archive ---------- */
+QScrollArea#ArchiveScroll,
+QWidget#ArchiveBody {
+    background: %(bg)s;
+    border: none;
+}
+QFrame#StatusHero {
+    background: %(surface)s;
+    border: 1px solid %(border)s;
+    border-radius: 14px;
+}
+QFrame#StatusHero[watching="true"] {
+    background: %(surface_2)s;
+    border-color: %(accent_line)s;
+}
+QFrame#HeroIcon {
+    background: %(accent_soft)s;
+    border: 1px solid %(accent_line)s;
+    border-radius: 10px;
+}
+QLabel#HeroState {
+    color: %(text)s;
+    font-weight: 600;
+}
+QLabel#HeroPath {
+    color: %(text_3)s;
+}
+QFrame#StatCard {
+    background: %(surface)s;
+    border: 1px solid %(border)s;
+    border-radius: 10px;
+}
+QLabel#StatKey {
+    color: %(text_3)s;
+}
+QLabel#StatValue {
+    color: %(text)s;
+}
+QScrollArea#FeedScroll,
+QWidget#FeedBody {
+    background: transparent;
+    border: none;
+}
+QFrame#FeedRow {
+    background: transparent;
+    border: none;
+    border-bottom: 1px solid %(border)s;
+}
+QFrame#FeedRow:hover {
+    background: %(surface_2)s;
+}
+QLabel#FeedMsg {
+    color: %(text_2)s;
+}
+QLabel#FeedTime,
+QLabel#FeedEmpty,
+QLabel#CardSub {
+    color: %(text_3)s;
+}
+QLabel#CardTitle {
+    color: %(text)s;
+    font-weight: 600;
+}
+QFrame#ArchRow {
+    background: transparent;
+    border: none;
+    border-bottom: 1px solid %(border)s;
+}
+QLabel#ArchName {
+    color: %(text)s;
+}
+QLabel#ArchSize {
+    color: %(text_3)s;
+}
+QLabel#Tag {
+    color: %(text_3)s;
+    border: 1px solid %(border)s;
+    border-radius: 5px;
+    padding: 1px 5px;
+    font-size: 9.5px;
+    font-weight: 700;
+}
+QLabel#Tag[active="true"] {
+    color: %(accent)s;
+    border-color: %(accent_line)s;
+    background: %(accent_soft)s;
+}
+QLabel#Tag[full="true"] {
+    color: %(warn)s;
+    border-color: %(warn_line)s;
+    background: %(warn_soft)s;
+}
+QLabel#UsageValue {
+    color: %(text_3)s;
+}
+
 /* ---------- sheets ---------- */
 QFrame#SheetCard {
     background: %(surface)s;
@@ -630,7 +754,11 @@ def build_qss(theme: Theme) -> str:
         "accent_hover": _lighten(theme.accent),
         "accent_ink_soft": _alpha(theme.accent_ink, 36),
         "danger": theme.danger,
+        "danger_soft": _alpha(theme.danger, 31),
+        "danger_line": _alpha(theme.danger, 96),
         "warn": theme.warn,
+        "warn_soft": _alpha(theme.warn, 26),
+        "warn_line": _alpha(theme.warn, 90),
         "ok": theme.ok,
         "info": theme.info,
         "slider_track": theme.slider_track,

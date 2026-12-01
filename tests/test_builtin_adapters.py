@@ -1,9 +1,10 @@
-"""Contract tests for the seven built-in engine adapters.
+"""Contract tests for the built-in engine adapters.
 
 These tests exercise the real planners and runners with disposable files. They
 do not need Qt, FFmpeg or PDF tooling: engines that need those tools are checked
 at the settings/contract level, while Images, Archives, Rename and Folders run
-end to end with the standard library and Pillow.
+end to end with the standard library and Pillow. Live Archive is a watcher, so it
+is checked for its kind and settings rather than the batch plan/run contract.
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from media_tool.engines.loader import EngineLoadError
 from media_tool.planning import PlanRequest
 
 IDS = {"archives", "audio", "documents", "folders", "images", "rename", "video"}
+WATCHERS = {"live_archive"}
 PLAN_FIELDS = {field.name for field in fields(PlanRequest)}
 FOLDER_FIELDS = {"root", "include_files", "collision", "remove_empty"}
 
@@ -67,9 +69,10 @@ def make_image(path: Path, size=(32, 24), color=(200, 40, 40)) -> Path:
 
 
 def test_all_builtin_manifests_are_ready_and_discovered(records):
-    assert set(records) == IDS
-    for record in records.values():
-        assert record.kind is EngineKind.BATCH
+    assert set(records) == IDS | WATCHERS
+    for engine_id, record in records.items():
+        assert record.kind is (EngineKind.WATCHER if engine_id in WATCHERS
+                              else EngineKind.BATCH)
         assert record.runtime == "native"
         assert record.usable
         assert record.entry.startswith("media_tool.engines.builtin.")
@@ -77,6 +80,9 @@ def test_all_builtin_manifests_are_ready_and_discovered(records):
 
 def test_manifest_settings_match_the_request_fields(records):
     for engine_id, record in records.items():
+        if engine_id in WATCHERS:
+            assert {"watch_folder", "destination"} <= set(record.settings)
+            continue
         if engine_id == "folders":
             assert set(record.settings) == FOLDER_FIELDS
             continue
@@ -85,9 +91,11 @@ def test_manifest_settings_match_the_request_fields(records):
 
 
 def test_loader_returns_batch_protocol_objects(engines):
-    assert set(engines) == IDS
+    assert set(engines) == IDS | WATCHERS
     for engine_id, engine in engines.items():
         assert engine.id == engine_id
+        if engine_id in WATCHERS:
+            continue
         assert is_batch_engine(engine)
 
 
@@ -98,9 +106,9 @@ def test_loader_reports_a_disabled_engine():
         load_engine(record)
 
 
-def test_builtin_root_contains_the_seven_manifests():
+def test_builtin_root_contains_the_manifests():
     manifests = sorted(path.parent.name for path in builtin_root().glob("*/manifest.json"))
-    assert manifests == sorted(IDS)
+    assert manifests == sorted(IDS | WATCHERS)
 
 
 def test_images_plan_run_and_manifest_defaults(tmp_path):

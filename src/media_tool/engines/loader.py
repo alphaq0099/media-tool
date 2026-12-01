@@ -80,12 +80,16 @@ class EngineLoader:
         self._engines: dict[str, Any] = {}
 
     def get(self, engine_id: str) -> Any:
-        if engine_id in self._engines:
-            return self._engines[engine_id]
         record = self.registry.get(engine_id)
         if record is None:
             raise EngineLoadError(f"unknown engine '{engine_id}'")
+        if engine_id in self._engines:
+            return self._engines[engine_id]
         engine = load_engine(record)
+        # A watcher is a live service with its own threads and state. Two tabs
+        # must not share one instance, so watchers are never cached.
+        if record.kind is EngineKind.WATCHER:
+            return engine
         self._engines[engine_id] = engine
         return engine
 

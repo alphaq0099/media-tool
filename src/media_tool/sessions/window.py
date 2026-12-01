@@ -44,6 +44,7 @@ from ..screens.sheet import SheetOverlay, text_sheet
 from ..services import ScanWorker
 from .hub import Activity, ActivityHub
 from .lane import JobLane, LaneEvent
+from .service import ServiceEvent, WatcherLane
 from .state import SessionState
 from .workspace import ENGINE_ORDER, MAIN, Workspace, engine_for_paths
 
@@ -53,6 +54,7 @@ ENGINE_ICONS = {
     "audio": "play",
     "documents": "list",
     "archives": "archive",
+    "live_archive": "archive",
     "folders": "folder",
     "rename": "sliders",
 }
@@ -81,6 +83,7 @@ class LaneBridge(QObject):
     """Marshals lane-thread events onto the GUI thread."""
 
     event = Signal(object)
+    service = Signal(object)
 
 
 class SessionPane(QWidget):
@@ -103,6 +106,10 @@ class SessionPane(QWidget):
         self.session = self.view.state
         if hasattr(self.screen, "refresh"):
             self.screen.refresh()
+
+    def service_event(self, event) -> None:
+        if hasattr(self.screen, "service_event"):
+            self.screen.service_event(event)
 
     def apply_responsive(self, compact: bool, inspector_width: int) -> None:
         if hasattr(self.screen, "set_compact"):
@@ -134,9 +141,12 @@ class SessionView(QObject):
         self.state = state
         self.bridge = LaneBridge(self)
         self.lane = JobLane(state.id, shell.store.directory, on_event=self._post)
+        self.watcher = self._make_watcher()
         self.pane = self._make_pane()
         self.bridge.event.connect(self._apply)
-        shell.hub.register(self.lane, state.label, engine_icon(state.engine_id))
+        self.bridge.service.connect(self._apply_service)
+        shell.hub.register(self.lane, state.label, engine_icon(state.engine_id),
+                           watcher=self.watcher)
         self.status = ""
         self._tasks: set[QThread] = set()
         self._scans: set[ScanWorker] = set()
@@ -144,6 +154,63 @@ class SessionView(QObject):
 
     def _make_pane(self) -> SessionPane:
         return SessionPane(self)
+
+    def _make_watcher(self):
+        registry = getattr(self.shell, "registry", None)
+        record = registry.get(self.state.engine_id) if registry is not None else None
+        if record is None or getattr(record.kind, "value", "") != "watcher":
+            return None
+        loader = getattr(self.shell, "engine_loader", None)
+
+        def factory():
+            if loader is None:
+                raise RuntimeError("This window was started without an engine registry.")
+            return loader.get(self.state.engine_id)
+
+        return WatcherLane(self.state.id, self.shell.store.directory,
+                           engine_factory=factory, on_event=self._post_service)
+
+    def _post_service(self, event: ServiceEvent) -> None:
+        self.bridge.service.emit(event)
+
+    def _apply_service(self, event: ServiceEvent) -> None:
+        if event.kind == "state":
+            self.status = event.state
+        elif event.kind == "error":
+            self.status = "error"
+        shell = self.shell
+        shell.hub.update(self.lane, watcher=self.watcher)
+        shell.refresh()
+        self.pane.service_event(event)
+
+    # -- watcher ---------------------------------------------------------
+    def watcher_snapshot(self) -> dict:
+        return self.watcher.snapshot() if self.watcher is not None else {}
+
+    def watcher_recent(self, limit: int = 100):
+        return self.watcher.recent(limit) if self.watcher is not None else ()
+
+    def watcher_clear_journal(self) -> None:
+        if self.watcher is not None:
+            self.watcher.clear_journal()
+
+    def start_watcher(self, settings) -> None:
+        if self.watcher is None:
+            raise RuntimeError("This session is not a watcher.")
+        self.watcher.start(settings)
+        self.persist()
+
+    def pause_watcher(self) -> None:
+        if self.watcher is not None:
+            self.watcher.pause()
+
+    def resume_watcher(self) -> None:
+        if self.watcher is not None:
+            self.watcher.resume()
+
+    def stop_watcher(self) -> None:
+        if self.watcher is not None:
+            self.watcher.stop()
 
     def _post(self, event: LaneEvent) -> None:
         self.bridge.event.emit(event)
@@ -283,6 +350,8 @@ class SessionView(QObject):
                         [("Close", self.close_sheet, False)])
 
     def stop(self) -> None:
+        if self.watcher is not None:
+            self.watcher.stop()
         self.lane.stop()
         for task in list(self._tasks):
             task.cancel()
@@ -369,13 +438,17 @@ class ActivityStrip(QFrame):
         self.summary.setText(activity.summary())
         visible = [entry for entry in activity.entries if entry.status.busy][:3]
         shape = tuple((entry.session_id, entry.label, entry.icon,
-                       entry.status.running is not None, entry.status.queued)
+                       entry.status.running is not None, entry.status.queued,
+                       entry.status.live_state)
                       for entry in visible)
         if shape != self._chip_shape:
             self._chip_shape = shape
             self._rebuild_chips(visible)
         for chip, entry in zip(self._chips, visible):
-            if entry.status.running:
+            if entry.status.live_state:
+                chip.set_progress(None)
+                chip.set_state(entry.status.live_state)
+            elif entry.status.running:
                 chip.set_progress(entry.status.progress)
                 chip.set_state("running")
             else:
@@ -384,7 +457,8 @@ class ActivityStrip(QFrame):
         if self._expanded:
             body_shape = tuple((entry.session_id, entry.label, entry.status.running,
                                 entry.status.running_title, entry.status.queued,
-                                entry.status.done) for entry in activity.entries)
+                                entry.status.done, entry.status.live_state,
+                                entry.status.live_pending) for entry in activity.entries)
             if body_shape != self._body_shape:
                 self._body_shape = body_shape
                 self._build_body(activity)
@@ -395,6 +469,10 @@ class ActivityStrip(QFrame):
 
     def _detail_text(self, entry) -> str:
         status = entry.status
+        if status.live_state in ("watching", "paused"):
+            if status.live_pending:
+                return f"{status.live_pending} settling"
+            return "watching" if status.live_state == "watching" else "paused"
         if status.running:
             return f"{round(status.progress * 100)}% · {status.running_title}"
         if status.queued:
@@ -422,8 +500,10 @@ class ActivityStrip(QFrame):
         for entry in entries:
             chip = LiveChip(
                 self.theme, entry.label, entry.icon,
-                progress=entry.status.progress if entry.status.running else None,
-                state="running" if entry.status.running else f"{entry.status.queued} waiting",
+                progress=(entry.status.progress
+                          if entry.status.running and not entry.status.live_state else None),
+                state=(entry.status.live_state or
+                       ("running" if entry.status.running else f"{entry.status.queued} waiting")),
             )
             chip.clicked.connect(lambda _=False, session_id=entry.session_id:
                                  self.sessionActivated.emit(session_id))
@@ -443,7 +523,8 @@ class ActivityStrip(QFrame):
             return
         for entry in activity.entries:
             status = entry.status
-            colour = (self.theme.accent if status.running else
+            colour = (self.theme.accent if status.running or status.live_state == "watching" else
+                      self.theme.warn if status.live_state == "paused" else
                       self.theme.danger if status.failed and not status.busy else
                       self.theme.ok if status.done and not status.busy else self.theme.text_3)
             row = QFrame()

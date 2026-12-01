@@ -1,0 +1,24 @@
+{
+  "api": 1,
+  "id": "live_archive",
+  "name": "Live Archive",
+  "version": "1.0.0",
+  "kind": "watcher",
+  "runtime": "native",
+  "entry": "media_tool.engines.builtin.live_archive",
+  "accepts": ["folder"],
+  "produces": ["archive"],
+  "permissions": ["fs.read", "fs.write", "process.spawn:7z"],
+  "settings": {
+    "watch_folder": {"type": "folder", "required": true, "help": "The folder to watch. Only files directly inside it are archived."},
+    "destination": {"type": "folder", "required": true, "help": "Where verified archives are written. It cannot be inside the watched folder."},
+    "archive_name": {"type": "text", "default": "Inbox", "help": "Rollover names are Inbox, Inbox1, Inbox2, and so on."},
+    "archive_format": {"type": "choice", "options": ["zip", "cbz", "7z"], "default": "zip"},
+    "archive_level": {"type": "number", "default": 0, "min": 0, "max": 9},
+    "limit_mb": {"type": "number", "default": 0, "min": 0, "max": 1000000, "help": "Roll the archive when it reaches this size. 0 means one archive per settled batch."},
+    "password": {"type": "password", "secret": true},
+    "keep_originals": {"type": "boolean", "default": true},
+    "skip_existing": {"type": "boolean", "default": true},
+    "settle_seconds": {"type": "number", "default": 2, "min": 1, "max": 60}
+  }
+}

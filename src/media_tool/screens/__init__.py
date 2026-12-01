@@ -38,6 +38,10 @@ def make_screen(view: Any):
         from .folders import FoldersScreen
 
         return FoldersScreen(view)
+    if view.state.engine_id == "live_archive":
+        from .live_archive import LiveArchiveScreen
+
+        return LiveArchiveScreen(view)
     record = None
     registry = getattr(view.shell, "registry", None)
     if registry is not None:

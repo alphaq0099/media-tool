@@ -63,7 +63,7 @@ def run_v2(app, options):
             # a screenshot harness or Ctrl+Q must restore exactly what was open.
             shell.workspace.save_all()
         for view in views:
-            view.lane.stop()
+            view.stop()
         for view in views:
             view.lane.close(timeout=2.0)
         store.close()

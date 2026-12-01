@@ -195,11 +195,18 @@ class ProgressBar(QWidget):
 class ElidedLabel(QWidget):
     """Single-line label that ellipsizes instead of clipping."""
 
-    def __init__(self, text: str, theme: Theme, *, size: float = 12.5, weight: int = 400):
+    def __init__(self, text: str, theme: Theme, *, size: float = 12.5, weight: int = 400,
+                 color: str | None = None, mono: bool = False,
+                 mode: Qt.TextElideMode = Qt.TextElideMode.ElideRight,
+                 name: str = ""):
         super().__init__()
         self._text = text
         self._theme = theme
-        self.setFont(font(size, weight))
+        self._color = color or theme.text
+        self._mode = mode
+        if name:
+            self.setObjectName(name)
+        self.setFont(font(size, weight, mono=mono))
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         self.setMinimumWidth(0)
 
@@ -217,9 +224,9 @@ class ElidedLabel(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setFont(self.font())
-        painter.setPen(qcolor(self._theme.text))
+        painter.setPen(qcolor(self._color))
         metrics = QFontMetrics(self.font())
-        text = metrics.elidedText(self._text, Qt.TextElideMode.ElideRight, self.width())
+        text = metrics.elidedText(self._text, self._mode, self.width())
         painter.drawText(self.rect(), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
         painter.end()
 
@@ -265,15 +272,17 @@ class Button(QPushButton):
         small: bool = False,
     ):
         super().__init__(text)
-        names = {"secondary": "Secondary", "ghost": "Ghost", "primary": "Secondary"}
-        self.setObjectName("GhostSmall" if small and variant == "ghost" else names[variant])
+        names = {"secondary": "Secondary", "ghost": "Ghost", "primary": "Secondary",
+                 "danger": "Danger"}
+        small_names = {"ghost": "GhostSmall", "danger": "DangerSmall"}
+        self.setObjectName(small_names.get(variant, names[variant]) if small else names[variant])
         self.setFont(font(11.5 if small else 12.5, 600))
         self.setFixedHeight(27 if small else 32)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         if icon:
-            colour = theme.accent_ink if variant == "primary" else (
-                theme.text_2 if variant == "ghost" else theme.text
-            )
+            colour = theme.accent_ink if variant == "primary" else {
+                "ghost": theme.text_2, "danger": theme.danger,
+            }.get(variant, theme.text)
             self.setIcon(icons.icon(icon, colour, 14))
             self.setIconSize(QSize(14, 14))
 
@@ -940,8 +949,8 @@ class LiveChip(QWidget):
         tail = 0
         if progress is not None:
             tail = 8 + 54 + 8 + 38
-        elif state in ("live", "watching"):
-            tail = 8 + 6 + 5 + 24
+        elif state in ("live", "watching", "paused"):
+            tail = 8 + 6 + 5 + max(24, metrics.horizontalAdvance("paused" if state == "paused" else "live"))
         else:
             tail = 8 + 54 + 8 + metrics.horizontalAdvance(state)
         self.setFixedWidth(9 + 14 + 7 + name_width + tail + 9)
@@ -1007,16 +1016,17 @@ class LiveChip(QWidget):
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
                 self._percent or f"{round((self._progress or 0) * 100)}%",
             )
-        elif self._state in ("live", "watching"):
+        elif self._state in ("live", "watching", "paused"):
+            paused = self._state == "paused"
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(qcolor(self.theme.accent))
+            painter.setBrush(qcolor(self.theme.warn if paused else self.theme.accent))
             painter.drawEllipse(QRectF(cursor, 10, 6, 6))
             painter.setFont(font(11.5))
             painter.setPen(qcolor(self.theme.text_3))
             painter.drawText(
                 QRectF(cursor + 11, 0, 40, self.height()),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                "live",
+                "paused" if paused else "live",
             )
         else:
             track = QRectF(cursor, 11.5, 54, 3)

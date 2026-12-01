@@ -154,7 +154,7 @@ A script engine is a `*.engine.json` sidecar next to the script.
 ```json
 {
   "api": 1,
-  "id": "live-archive",
+  "id": "live_archive",
   "name": "Live Archive",
   "version": "1.0.0",
   "kind": "watcher",
@@ -166,9 +166,13 @@ A script engine is a `*.engine.json` sidecar next to the script.
   "settings": {
     "watch_folder": {"type": "folder", "required": true},
     "destination": {"type": "folder", "required": true},
+    "archive_name": {"type": "text", "default": "Inbox"},
+    "archive_format": {"type": "choice", "options": ["zip", "cbz", "7z"], "default": "zip"},
+    "archive_level": {"type": "number", "default": 0, "min": 0, "max": 9},
     "limit_mb": {"type": "number", "default": 0, "min": 0},
     "password": {"type": "password", "secret": true},
     "keep_originals": {"type": "boolean", "default": true},
+    "skip_existing": {"type": "boolean", "default": true},
     "settle_seconds": {"type": "number", "default": 2, "min": 1, "max": 60}
   }
 }
@@ -535,7 +539,7 @@ Any timer that fires while idle is a defect.
 | M2 | AppContext, Session, JobLane, TabHost, detach, Activity, single-instance IPC, schema 23 — **done** (Python lane layer), see 9.1 |
 | M3 | New shell: titlebar, rail, Home, run bar, inspector, sheet, palette; Images, Video, Audio, Documents, Archives, Rename and Folders screens — **done**, see 9.2 |
 | M4 | Engine manager, schema forms, script bridge, sample engines — **done**, see 9.4 |
-| M5 | Live Archive watcher: safety, UI, journal, tray option |
+| M5 | Live Archive watcher: safety, UI, journal — **done** (tray deferred), see 9.5 |
 | M6 | Accessibility; performance |
 | M7 | Full test pass, packaged smoke, measurements, release |
 
@@ -826,20 +830,63 @@ bounded number (`head_bytes`) and a pretty switch. Both demonstrate the `planned
 The probe shots in `artifacts/m4/` cover the manager sheet (dark and light), a Checksums draft
 before and after changing its options, and the Inventory form at narrow width.
 
+### 9.5 M5 Live Archive watcher (as built)
+
+Live Archive is the only `watcher` kind. It is an extra engine on Home rather than one of the
+seven rail slots; opening it in two tabs gives two independent watchers sharing one store.
+
+| Module | Responsibility |
+|---|---|
+| `engines/builtin/live_archive/events.py` | OS events only: `ReadDirectoryChangesW` on Windows, inotify on Linux |
+| `engines/builtin/live_archive/queue.py` | settle queue: a file is ready after its quiet window |
+| `engines/builtin/live_archive/service.py` | worker thread, batch staging, archive writing, rollover, journal, pause/stop |
+| `engines/builtin/live_archive/__init__.py` | `LiveArchiveEngine`: validate/start/stop, snapshot and journal retention |
+| `sessions/service.py` | `WatcherLane`: owns the service thread and posts state, stats and journal |
+| `screens/live_archive.py` | hero, stats, live feed, current archive, archives, inspector, run bar |
+
+Rules the code enforces:
+
+- No polling. A stopped watcher has no thread and no timer; the lane starts a child only while
+  watching and joins it on stop.
+- `limit_mb` is a rollover size, not a skip cap. Settled files are batched; one combined archive
+  is written per flush. Names roll as `Inbox.zip`, `Inbox1.zip`, `Inbox2.zip` (the format follows
+  `archive_format`), and `rollovers = archives - 1`.
+- A file must stay quiet for `settle_seconds` before it is staged; a further write restarts the
+  window. Folders are ignored.
+- Pause keeps the OS watcher and the settle queue alive but the worker waits: nothing is archived
+  while paused, and resuming flushes the staged batch.
+- Stop drains the staged batch with cancellation disabled before joining, so a stop never loses a
+  verified file.
+- Each batch is written through the Archives engine's temp-file → verify → commit path. A failed
+  batch clears its handled entries so a later event retries the file.
+- The journal records settled, archived, rollover and failed rows; the feed shows the last 100
+  and the Activity log sheet up to 500. A rollover row names the triggering file as `source` and
+  the filled archive in `message`.
+- The password is only a `private_values` handle in the session; it is resolved to a 7z token
+  while writing and forgotten in a `finally`.
+- Validation refuses a destination inside the watched folder and an encrypted CBZ.
+- The Activity strip merges watcher lanes and their pending counts without throttling anything.
+
+The probe shots in `artifacts/m5/` cover dark, paused, activity-log, light and narrow states.
+Below roughly 720 px of canvas width the two archive columns stack, so the inspector never covers
+the grid.
+
 ---
 
 ## 10. Testing
 
-- Existing pytest suite must stay green at every milestone. Last run: 1222 passed, 7 skipped
-  (31:03 on Windows). The M4 run added 20 tests; the store-path bridge case and the manager
-  root case were added after collection and pass with the rest (effective 1224). M3 closed at
-  1202 (including one timing assertion that passed on its own); M2 was 1128.
+- Existing pytest suite must stay green at every milestone. Last run: 1241 passed, 7 skipped
+  (39:24 on Windows). M5 added 17 watcher tests on top of the effective 1224 at M4. The M4 run
+  added 20 tests; the store-path bridge case and the manager root case were added after collection
+  and pass with the rest (effective 1224). M3 closed at 1202 (including one timing assertion that
+  passed on its own); M2 was 1128.
 - New: registry contract tests (manifest, discovery, duplicates, broken entries, hash pin) —
   `tests/test_engine_registry.py`.
 - New: style-lab tests — shell geometry at 1440/1024, compact mode, non-blank render, theme
   switch, structure gate — `tests/test_style_lab.py`.
 - New: engine protocol tests using the wrapped built-ins — `tests/test_builtin_adapters.py`
-  (manifest/settings invariants, loader, Images/Archives/Rename/Folders end to end, cancellation).
+  (manifest/settings invariants, loader, Images/Archives/Rename/Folders end to end, cancellation;
+  Live Archive is asserted as a watcher and checked for its settings rather than the batch protocol).
 - New: session tests — `tests/test_sessions.py` (29: restore round-trip, schema 23→24 tab
   grouping, multi-engine tabs, duplicate engines in separate tabs, lanes running side by side,
   cancellation, real job through the shared store, activity counts, tab badge/dot,
@@ -877,6 +924,11 @@ before and after changing its options, and the Inventory form at narrow width.
   and Home and persist, a disabled engine stays hidden after restart, extra manifest folders are
   added and removed from the manager, the schema screen draws the manifest fields, stores only a
   password handle, and freezes `engine:<id>` specs).
+- New: M5 watcher tests — `tests/test_live_archive.py` (17: settle queue, write restarts the
+  window, silent writes caught by the ready check, deleted files forgotten, folders skipped,
+  re-offering keeps the window, clear, one archive per batch, rollover naming, size-limit batch
+  split, pause keeps settling but stops archiving, stop drains, failed-batch retry, journal
+  contents, engine validation, screen/lane sync, and password-token persistence).
 - New: screenshot diff harness (`scripts/capture_design_lab.py`), run manually; the gate test
   runs automatically when the local prototype shots exist.
 - Manual: keyboard-only pass, 125/150/200 % DPI, light/dark, reduce motion.
@@ -899,7 +951,8 @@ before and after changing its options, and the Inventory form at narrow width.
 ## 12. Open decisions
 
 1. Custom chrome in M3 or after M7 — depends on the style lab result.
-2. Tray mode for watchers — off by default; decide in M5.
+2. Tray mode for watchers — deferred; M5 keeps watchers in the app window, and a watcher runs only
+   while its tab is open.
 3. Split view (two sessions side by side) — after M3, only if requested.
 4. Whether `LiveArchive.ps1` is refactored into functions shared with the native watcher,
    or kept as an independent CLI.

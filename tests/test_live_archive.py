@@ -1,0 +1,510 @@
+"""Live Archive: settle rules, rollover archives, pause/resume and the screen."""
+from __future__ import annotations
+
+import os
+import time
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+
+from media_tool.engines.builtin.live_archive.queue import SettleQueue
+
+
+class Clock:
+    def __init__(self, value: float = 1000.0):
+        self.value = value
+
+    def __call__(self) -> float:
+        return self.value
+
+    def advance(self, seconds: float) -> None:
+        self.value += seconds
+
+
+def _write(path: Path, text: str, *, age: float = 0.0) -> None:
+    path.write_text(text, encoding="utf-8")
+    if age:
+        old = time.time() - age
+        os.utime(path, (old, old))
+
+
+def test_a_new_file_waits_for_the_settle_window(tmp_path):
+    clock = Clock()
+    queue = SettleQueue(2.0, clock=clock)
+    source = tmp_path / "note.txt"
+    _write(source, "hello")
+
+    assert queue.offer(source) is True
+    assert queue.ready() == []
+    assert queue.next_delay() == pytest.approx(2.0)
+
+    clock.advance(2.0)
+    assert queue.ready() == [source]
+    assert queue.next_delay() is None
+
+
+def test_a_write_restarts_the_quiet_period(tmp_path):
+    clock = Clock()
+    queue = SettleQueue(2.0, clock=clock)
+    source = tmp_path / "note.txt"
+    _write(source, "first")
+
+    queue.offer(source)
+    clock.advance(1.5)
+    _write(source, "first, but longer")
+    queue.offer(source)
+
+    clock.advance(1.0)
+    assert queue.ready() == []
+    clock.advance(1.0)
+    assert queue.ready() == [source]
+
+
+def test_a_silent_write_is_caught_by_the_ready_check(tmp_path):
+    clock = Clock()
+    queue = SettleQueue(1.0, clock=clock)
+    source = tmp_path / "note.txt"
+    _write(source, "first")
+    queue.offer(source)
+
+    clock.advance(1.0)
+    # The file grew without a second notification; the stat check postpones it.
+    _write(source, "first, then more")
+    assert queue.ready() == []
+    clock.advance(1.0)
+    assert queue.ready() == [source]
+
+
+def test_a_deleted_file_is_forgotten(tmp_path):
+    clock = Clock()
+    queue = SettleQueue(1.0, clock=clock)
+    source = tmp_path / "note.txt"
+    _write(source, "temporary")
+    queue.offer(source)
+    source.unlink()
+
+    clock.advance(1.0)
+    assert queue.ready() == []
+    assert len(queue) == 0
+
+
+def test_folders_are_not_queued(tmp_path):
+    clock = Clock()
+    queue = SettleQueue(1.0, clock=clock)
+    folder = tmp_path / "incoming"
+    folder.mkdir()
+
+    assert queue.offer(folder) is False
+    assert queue.next_delay() is None
+
+
+def test_offering_the_same_file_again_keeps_the_original_window(tmp_path):
+    clock = Clock()
+    queue = SettleQueue(2.0, clock=clock)
+    source = tmp_path / "note.txt"
+    _write(source, "stable")
+    queue.offer(source)
+    clock.advance(1.0)
+    queue.offer(source)  # an event with no size or mtime change
+    clock.advance(1.0)
+    assert queue.ready() == [source]
+
+
+def test_clear_drops_everything(tmp_path):
+    clock = Clock()
+    queue = SettleQueue(1.0, clock=clock)
+    for name in ("a.txt", "b.txt"):
+        source = tmp_path / name
+        _write(source, name)
+        queue.offer(source)
+    queue.clear()
+    assert len(queue) == 0
+    clock.advance(5.0)
+    assert queue.ready() == []
+
+
+# ---------------------------------------------------------------------------
+# The service: batches, rollover names, pause and the journal
+
+
+class FakeWatcher:
+    """Stands in for the OS watcher; the service only needs start/stop/join."""
+
+    def __init__(self, folder, on_add, on_remove, *, on_rescan=None, on_error=None):
+        self.folder = Path(folder)
+        self.on_add = on_add
+        self.on_remove = on_remove
+        self.on_rescan = on_rescan
+        self.on_error = on_error
+        self.stopped = False
+
+    def start(self) -> None:
+        return None
+
+    def stop(self) -> None:
+        self.stopped = True
+
+    def join(self, timeout: float | None = None) -> bool:
+        return True
+
+
+class Context:
+    """The slice of ``ServiceContext`` the service uses."""
+
+    def __init__(self, temp_dir: Path):
+        self.temp_dir = Path(temp_dir)
+        self.states: list[str] = []
+        self.stats: list[dict[str, int]] = []
+        self.events: list[tuple[str, dict]] = []
+
+    def cancelled(self) -> bool:
+        return False
+
+    def progress(self, done: int, total: int, label: str = "") -> None:
+        return None
+
+    def log(self, level: str, message: str) -> None:
+        return None
+
+    def emit(self, event: str, data) -> None:
+        self.events.append((event, dict(data)))
+
+    def set_state(self, state: str) -> None:
+        self.states.append(str(state))
+
+    def set_stats(self, stats) -> None:
+        self.stats.append({str(key): int(value) for key, value in dict(stats).items()})
+
+
+class Recorder:
+    """A fake archiver that writes a small file under the requested name."""
+
+    def __init__(self):
+        self.calls: list[tuple[str, tuple[Path, ...]]] = []
+
+    def __call__(self, sources, settings, temp_dir, cancelled, progress, *, name="Inbox"):
+        from media_tool.engines.builtin.live_archive.service import ArchiveOutcome
+
+        batch = tuple(Path(source) for source in sources)
+        self.calls.append((name, batch))
+        target = Path(str(settings["destination"])) / name
+        target.write_bytes(b"archive")
+        return ArchiveOutcome(True, target, sum(path.stat().st_size for path in batch),
+                              "Verified and committed.")
+
+
+def _workspace(tmp_path: Path):
+    watch = tmp_path / "watch"
+    destination = tmp_path / "dest"
+    watch.mkdir()
+    destination.mkdir()
+    settings = {
+        "watch_folder": str(watch),
+        "destination": str(destination),
+        "archive_name": "Inbox",
+        "archive_format": "7z",
+        "archive_level": 0,
+        "limit_mb": 0,
+        "password": "",
+        "keep_originals": True,
+        "skip_existing": True,
+        "settle_seconds": 0.02,
+    }
+    return settings, watch, destination
+
+
+def _service(tmp_path: Path, archiver, *, settings=None, skip_existing=False):
+    from media_tool.engines.builtin.live_archive.service import Journal, LiveArchiveService
+
+    if settings is None:
+        settings, watch, destination = _workspace(tmp_path)
+    else:
+        watch = Path(str(settings["watch_folder"]))
+        destination = Path(str(settings["destination"]))
+    journal = Journal(tmp_path / "journal.jsonl")
+    service = LiveArchiveService(
+        settings, Context(tmp_path), journal,
+        watcher_factory=FakeWatcher, archiver=archiver, trash=None,
+        skip_existing=skip_existing)
+    return service, journal, watch, destination
+
+
+def _wait(predicate, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
+def test_one_archive_per_settled_batch(tmp_path):
+    recorder = Recorder()
+    service, journal, watch, destination = _service(tmp_path, recorder)
+    first = watch / "first.txt"
+    first.write_text("first", encoding="utf-8")
+
+    service._stage(first)
+    service._flush()
+
+    assert recorder.calls[0][0] == "Inbox.7z"
+    assert [path.name for path in destination.iterdir()] == ["Inbox.7z"]
+    snapshot = service.snapshot()
+    assert snapshot["archives"] == [
+        {"name": "Inbox.7z", "size": 5, "files": 1, "state": "active"}]
+    assert snapshot["stats"]["archived"] == 1
+    assert snapshot["current"]["name"] == "Inbox1.7z"
+    actions = [row["action"] for row in journal.recent()]
+    assert actions == ["settled", "archived"]
+
+
+def test_the_next_batch_rolls_to_the_next_name(tmp_path):
+    recorder = Recorder()
+    service, journal, watch, _destination = _service(tmp_path, recorder)
+
+    for name in ("a.txt", "b.txt"):
+        source = watch / name
+        source.write_text(name, encoding="utf-8")
+        service._stage(source)
+        service._flush()
+
+    assert [call[0] for call in recorder.calls] == ["Inbox.7z", "Inbox1.7z"]
+    snapshot = service.snapshot()
+    assert [row["name"] for row in snapshot["archives"]] == ["Inbox.7z", "Inbox1.7z"]
+    assert snapshot["stats"]["rolls"] == 1
+    assert snapshot["current"]["name"] == "Inbox2.7z"
+
+
+def test_the_size_limit_splits_a_batch_instead_of_skipping_files(tmp_path):
+    settings, watch, destination = _workspace(tmp_path)
+    settings["limit_mb"] = 1
+    recorder = Recorder()
+    service, journal, _watch, _destination = _service(
+        tmp_path, recorder, settings=settings)
+    paths = []
+    for name in ("one.bin", "two.bin"):
+        source = watch / name
+        source.write_bytes(b"x" * 600_000)
+        paths.append(source)
+
+    service._stage(paths[0])
+    service._stage(paths[1])  # 1.2 MB would pass the 1 MB rollover
+    service._flush()
+
+    # The first file was flushed alone when the second crossed the limit.
+    assert [call[0] for call in recorder.calls] == ["Inbox.7z", "Inbox1.7z"]
+    assert recorder.calls[0][1] == (paths[0],)
+    assert recorder.calls[1][1] == (paths[1],)
+    snapshot = service.snapshot()
+    assert snapshot["stats"]["archived"] == 2
+    assert snapshot["stats"]["rolls"] == 1
+    rollover = [row for row in journal.recent() if row["action"] == "rollover"]
+    assert rollover and "reached 1 MB" in rollover[0]["message"]
+
+
+def test_pause_still_settles_but_stops_archiving(tmp_path):
+    recorder = Recorder()
+    service, _journal, watch, _destination = _service(tmp_path, recorder)
+    service.start()
+    worker = service._worker
+    try:
+        service.pause()
+        assert service.state == "paused"
+        source = watch / "while-paused.txt"
+        source.write_text("wait for resume", encoding="utf-8")
+        service._on_add(source)
+        assert _wait(lambda: service.snapshot()["pending"] >= 1)
+        assert recorder.calls == []
+
+        service.resume()
+        assert _wait(lambda: bool(recorder.calls))
+        assert recorder.calls[0][0] == "Inbox.7z"
+    finally:
+        service.stop()
+    assert service.state == "stopped"
+    assert service._worker is None
+    assert worker is not None and not worker.is_alive()
+
+
+def test_stop_drains_a_staged_batch(tmp_path):
+    recorder = Recorder()
+    service, journal, watch, destination = _service(tmp_path, recorder)
+    source = watch / "staged.txt"
+    source.write_text("staged", encoding="utf-8")
+
+    service._stage(source)
+    assert recorder.calls == []
+    service._drain()
+
+    assert [path.name for path in destination.iterdir()] == ["Inbox.7z"]
+    assert journal.recent()[-1]["action"] == "archived"
+
+
+def test_a_failed_batch_can_be_retried(tmp_path):
+    from media_tool.engines.builtin.live_archive.service import ArchiveOutcome
+
+    calls: list[str] = []
+
+    def archiver(sources, settings, temp_dir, cancelled, progress, *, name="Inbox"):
+        calls.append(name)
+        if len(calls) == 1:
+            return ArchiveOutcome(False, message="disk full")
+        target = Path(str(settings["destination"])) / name
+        target.write_bytes(b"retry")
+        return ArchiveOutcome(True, target, 5, "Verified and committed.")
+
+    service, journal, watch, _destination = _service(tmp_path, archiver)
+    source = watch / "retry.txt"
+    source.write_text("retry", encoding="utf-8")
+
+    service._stage(source)
+    service._flush()
+    service._stage(source)  # a fresh event re-offers the same file
+    service._flush()
+
+    assert calls == ["Inbox.7z", "Inbox.7z"]
+    actions = [row["action"] for row in journal.recent()]
+    assert actions.count("failed") == 1
+    assert actions[-1] == "archived"
+
+
+# ---------------------------------------------------------------------------
+# The engine manifest and the screen
+
+
+def test_engine_refuses_a_destination_inside_the_watched_folder(tmp_path):
+    from media_tool.engines import default_registry
+    from media_tool.engines.builtin.live_archive import LiveArchiveEngine
+
+    record = default_registry().get("live_archive")
+    engine = LiveArchiveEngine(record)
+    watch = tmp_path / "watch"
+    inside = watch / "archives"
+    inside.mkdir(parents=True)
+    settings = {
+        "watch_folder": str(watch),
+        "destination": str(inside),
+        "archive_format": "zip",
+        "archive_level": 0,
+        "limit_mb": 0,
+        "settle_seconds": 2,
+    }
+
+    messages = [issue.message for issue in engine.validate(settings)]
+    assert any("cannot be inside" in message for message in messages)
+
+
+def test_engine_refuses_encrypted_cbz(tmp_path):
+    from media_tool.engines import default_registry
+    from media_tool.engines.builtin.live_archive import LiveArchiveEngine
+
+    record = default_registry().get("live_archive")
+    engine = LiveArchiveEngine(record)
+    watch = tmp_path / "watch"
+    destination = tmp_path / "dest"
+    watch.mkdir()
+    destination.mkdir()
+    settings = {
+        "watch_folder": str(watch),
+        "destination": str(destination),
+        "archive_format": "cbz",
+        "archive_level": 0,
+        "limit_mb": 0,
+        "settle_seconds": 2,
+        "password": "remembered-handle",
+    }
+
+    messages = [issue.message for issue in engine.validate(settings)]
+    assert any("CBZ does not support encryption" in message for message in messages)
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    from PySide6.QtWidgets import QApplication
+
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture()
+def shell(tmp_path, qapp):
+    from media_tool.engines import default_registry
+    from media_tool.jobs import Store
+    from media_tool.sessions.window import SessionShell
+
+    store = Store(tmp_path / "history")
+    controller = SessionShell(store, default_registry())
+    controller.start(restore=False)
+    yield controller
+    for view in list(controller.views.values()):
+        view.stop()
+    for window in list(controller.windows.values()):
+        window.deleteLater()
+    store.close()
+
+
+def test_live_archive_screen_matches_the_watcher_lane(tmp_path, shell):
+    from media_tool.screens.live_archive import LiveArchiveScreen
+    from media_tool.sessions.service import watcher_supported
+
+    view = shell.open("live_archive")
+    screen = view.pane.screen
+    assert isinstance(screen, LiveArchiveScreen)
+    assert view.watcher is not None
+    assert screen.runbar.primary._text == "Start watching"
+    assert screen.state_chip._text_label.text() == "Stopped"
+    assert screen.hero_state.text() == "Not watching"
+
+    watch = tmp_path / "incoming"
+    destination = tmp_path / "archives"
+    watch.mkdir()
+    destination.mkdir()
+    screen.watch_field.edit.setText(str(watch))
+    screen._watch_changed()
+    screen.destination_field.edit.setText(str(destination))
+    screen._destination_changed()
+    assert view.state.settings["watch_folder"] == str(watch)
+    assert view.state.settings["destination"] == str(destination)
+    assert screen._path_text().endswith("Inbox.zip")
+
+    if not watcher_supported():
+        pytest.skip("Live Archive needs Windows or Linux")
+
+    screen.start()
+    try:
+        assert view.watcher_snapshot()["state"] == "watching"
+        assert screen.hero_state.text().startswith("Watching")
+        assert shell.hub.snapshot().watching == 1
+        screen.toggle_pause()
+        assert view.watcher_snapshot()["state"] == "paused"
+        assert screen.hero_state.text().startswith("Paused")
+        screen.toggle_pause()
+        assert view.watcher_snapshot()["state"] == "watching"
+    finally:
+        screen.stop()
+    assert view.watcher_snapshot()["state"] == "stopped"
+    assert screen.hero_state.text() == "Not watching"
+    assert screen.runbar.primary._text == "Start watching"
+
+
+def test_live_archive_never_persists_the_password(tmp_path, shell):
+    from media_tool.private_values import resolve
+
+    view = shell.open("live_archive")
+    screen = view.pane.screen
+    screen.password_field.edit.setText("hunter2")
+    screen._store_password()
+
+    token = screen.settings["password"]
+    assert token and token != "hunter2"
+    assert resolve(token) == "hunter2"
+    assert "hunter2" not in repr(view.state.settings)
+    assert screen.password_field.edit.text() == ""
+    assert screen._password_problem() == ""
+
+    screen.reset()
+    assert screen.settings["password"] == ""
+    with pytest.raises(ValueError):
+        resolve(token)
+
