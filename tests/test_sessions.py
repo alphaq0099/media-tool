@@ -602,6 +602,46 @@ def test_simulated_job_updates_tab_and_activity(shell):
     assert job["state"] == "succeeded"
 
 
+def test_activity_drawer_lists_finished_jobs_and_filters_by_engine(shell):
+    view = shell.open("images")
+    strip = shell.main.activity
+    view.simulate()
+    assert pump(lambda: view.lane.status().done == 1, timeout=10)
+    assert not strip._rows  # still collapsed
+
+    strip.set_expanded(True)
+    assert not strip.body.isHidden()
+    assert pump(lambda: any(row._state_label.text() == "Done" for row in strip._rows),
+                timeout=10)
+
+    # Clicking an engine filter narrows the drawer to that engine.
+    strip._select_filter("video")
+    assert strip._filter == "video"
+    assert not strip._rows
+    strip._select_filter("images")
+    assert strip._filter == "images"
+    assert strip._rows
+
+
+def test_activity_chip_click_opens_the_drawer(shell):
+    view = shell.open("images")
+    strip = shell.main.activity
+    view.simulate()
+    assert pump(lambda: bool(strip._chips), timeout=10)
+    strip._chips[0].clicked.emit()
+    assert strip._expanded
+    assert not strip.body.isHidden()
+    assert strip._filter == "images"
+    view.lane.cancel()
+
+
+def test_finished_activity_rows_expire(shell):
+    shell.hub.hold = 0.02
+    view = shell.open("images")
+    view.simulate()
+    assert pump(lambda: shell.activity().finished == (), timeout=10)
+
+
 def test_tab_badge_aggregates_every_engine_in_it(shell):
     main = shell.main
     tab_id = main.current_tab()

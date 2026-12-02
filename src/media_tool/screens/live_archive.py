@@ -70,6 +70,11 @@ FORMAT_LABELS = ("ZIP", "CBZ — comic", "7z")
 LEVELS = (0, 1, 6, 9)
 LEVEL_LABELS = ("Store (fastest)", "Fast", "Balanced (normal)", "Maximum (slowest)")
 LEVEL_SHORT = {0: "store", 1: "fast", 6: "balanced", 9: "maximum"}
+LIVE_MODE_LABELS = (
+    "Live archive (watch folder)",
+    "One combined archive",
+    "One archive per input",
+)
 MAX_FEED = 100
 ARCHIVE_SUBFOLDER = "Archives"
 
@@ -488,6 +493,10 @@ class LiveArchiveScreen(QWidget):
             size=10.5, color=self.theme.text_3, wrap=True), gap=2)
 
         archive = inspector.add_group("Archive")
+        self.mode_select = SelectField(
+            self.theme, "Mode", LIVE_MODE_LABELS, index=0)
+        self.mode_select.select.currentIndexChanged.connect(self._mode_changed)
+        archive.add(self.mode_select)
         self.name_field = TextField(
             self.theme, "Archive name",
             value=str(self.settings.get("archive_name", "Inbox")), mono=True)
@@ -612,6 +621,35 @@ class LiveArchiveScreen(QWidget):
         text = self.name_field.edit.text().strip() or "Inbox"
         self.settings["archive_name"] = text
         self._remember()
+
+    def _mode_changed(self, *_args) -> None:
+        """The Mode select is the door back to bid mode, kept on this screen.
+
+        Live stays the shown choice; picking a batch mode returns to the
+        Archives session that opened this watcher and applies that mode there.
+        """
+        index = int(self.mode_select.select.currentIndex())
+        if index <= 0:
+            return
+        self.mode_select.select.blockSignals(True)
+        try:
+            self.mode_select.select.setCurrentIndex(0)
+        finally:
+            self.mode_select.select.blockSignals(False)
+        mode = ("combined", "separate")[min(index, 2) - 1]
+        tab = str(getattr(self.session, "tab", "") or "")
+        self._open_archives()
+        if not tab:
+            return
+        view = next(
+            (item for item in self.view.shell.views.values()
+             if item.state.tab == tab and item.state.engine_id == "archives"),
+            None,
+        )
+        screen = getattr(view.pane, "screen", None) if view is not None else None
+        setter = getattr(screen, "set_mode", None)
+        if setter is not None:
+            setter(mode)
 
     def _format_changed(self, *_args) -> None:
         self.settings["archive_format"] = FORMATS[

@@ -1130,6 +1130,24 @@ def test_archives_live_mode_opens_the_watcher_in_this_tab(opened_archives):
     assert screen.mode_select.select.currentIndex() == ARCHIVE_MODES.index("combined")
 
 
+def test_live_archive_mode_select_returns_to_the_archives_mode(opened_archives):
+    shell, view, screen = opened_archives
+    tab = view.state.tab
+    screen.mode_select.select.setCurrentIndex(ARCHIVE_MODES.index("live"))
+    watcher = next(item for item in shell.views.values()
+                   if item.state.tab == tab
+                   and item.state.engine_id == "live_archive")
+
+    # The watcher carries the same door, so the choice is never out of reach.
+    watcher_screen = watcher.pane.screen
+    assert watcher_screen.mode_select.select.currentIndex() == 0
+    watcher_screen.mode_select.select.setCurrentIndex(2)
+
+    assert shell.workspace.tab(tab).active == view.state.id
+    assert screen.mode_select.select.currentIndex() == ARCHIVE_MODES.index("separate")
+    assert watcher_screen.mode_select.select.currentIndex() == 0
+
+
 def test_archives_encryption_keeps_passwords_out_of_settings(opened_archives):
     from media_tool.private_values import resolve
 

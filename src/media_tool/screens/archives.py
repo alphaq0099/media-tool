@@ -387,6 +387,18 @@ class ArchivesScreen(QWidget):
     def _mode(self) -> str:
         return MODES[_clamp(self.mode_select.select.currentIndex(), 0, len(MODES) - 1)]
 
+    def set_mode(self, mode: str) -> None:
+        """Set the batch mode from the Live Archive screen, without the door."""
+        if mode not in ("combined", "separate"):
+            return
+        self._updating = True
+        try:
+            self.mode_select.select.setCurrentIndex(MODES.index(mode))
+        finally:
+            self._updating = False
+        self._sync_controls()
+        self._changed()
+
     def _level(self) -> int:
         return LEVELS[_clamp(self.level.select.currentIndex(), 0, len(LEVELS) - 1)]
 

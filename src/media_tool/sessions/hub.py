@@ -4,13 +4,21 @@ The strip and the drawer ask this object what is happening. Nothing here queues,
 pauses, throttles or sleeps: if three tabs run three jobs, the snapshot says
 "3 running" and all three keep their own pace. Removed lanes simply stop being
 counted.
+
+A finished job stays in the drawer for a moment so its result is visible, then
+disappears. That is presentation only; the cumulative done/failed counts and the
+shared job store remain the durable history.
 """
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Any, Iterable
 
 from .lane import JobLane, LaneStatus
+
+FINISHED_HOLD = 8.0
 
 
 @dataclass(frozen=True)
@@ -20,6 +28,23 @@ class ActivityEntry:
     icon: str
     status: LaneStatus
     watcher: Any = None
+    engine_id: str = ""
+
+
+@dataclass(frozen=True)
+class FinishedTask:
+    """A job that just stopped, kept on screen until ``expires_at``."""
+
+    session_id: str
+    engine_id: str
+    label: str
+    icon: str
+    title: str
+    state: str
+    message: str
+    at: float
+    expires_at: float
+    when: str = ""
 
 
 @dataclass(frozen=True)
@@ -30,6 +55,7 @@ class Activity:
     done: int = 0
     failed: int = 0
     watching: int = 0
+    finished: tuple[FinishedTask, ...] = ()
 
     @property
     def busy(self) -> bool:
@@ -61,13 +87,16 @@ class Activity:
 class ActivityHub:
     """Tracks the lanes the workspace has open, in tab order."""
 
-    def __init__(self) -> None:
+    def __init__(self, hold: float = FINISHED_HOLD) -> None:
         self._entries: dict[str, ActivityEntry] = {}
+        self._finished: list[FinishedTask] = []
+        self.hold = max(0.0, float(hold))
 
     def register(self, lane: JobLane, label: str = "", icon: str = "",
-                 watcher: Any = None) -> None:
+                 watcher: Any = None, engine_id: str = "") -> None:
         self._entries[lane.session_id] = ActivityEntry(
-            lane.session_id, label or lane.session_id, icon, lane.status(), watcher)
+            lane.session_id, label or lane.session_id, icon, lane.status(),
+            watcher, engine_id)
 
     def attach_watcher(self, session_id: str, watcher: Any) -> None:
         entry = self._entries.get(session_id)
@@ -76,6 +105,8 @@ class ActivityHub:
 
     def unregister(self, session_id: str) -> None:
         self._entries.pop(session_id, None)
+        self._finished = [task for task in self._finished
+                          if task.session_id != session_id]
 
     def update(self, lane: JobLane, label: str | None = None,
                icon: str | None = None, watcher: Any = None) -> None:
@@ -87,7 +118,37 @@ class ActivityHub:
             current.icon if icon is None else icon,
             lane.status(),
             current.watcher if current is not None else watcher,
+            current.engine_id if current is not None else "",
         )
+
+    def record_finished(self, session_id: str, title: str, state: str,
+                        message: str = "") -> None:
+        """Keep one just-finished job in the drawer for a few moments."""
+        entry = self._entries.get(session_id)
+        if entry is None:
+            return
+        now = time.monotonic()
+        self._finished.append(FinishedTask(
+            session_id=session_id,
+            engine_id=entry.engine_id,
+            label=entry.label,
+            icon=entry.icon,
+            title=title or entry.label,
+            state=state or "finished",
+            message=message,
+            at=now,
+            expires_at=now + self.hold,
+            when=datetime.now().strftime("%H:%M"),
+        ))
+        self._prune_finished(now)
+
+    def clear_finished(self) -> None:
+        self._finished.clear()
+
+    def _prune_finished(self, now: float | None = None) -> None:
+        now = time.monotonic() if now is None else now
+        self._finished = [task for task in self._finished
+                          if task.expires_at > now]
 
     def lanes(self) -> Iterable[ActivityEntry]:
         return tuple(self._entries.values())
@@ -109,13 +170,15 @@ class ActivityHub:
                     live_bytes=live.live_bytes,
                 )
             entries.append(ActivityEntry(key, entry.label, entry.icon, status,
-                                         entry.watcher))
+                                         entry.watcher, entry.engine_id))
             running += 1 if status.running else 0
             queued += status.queued
             done += status.done
             failed += status.failed
             watching += 1 if status.live_state in ("watching", "paused") else 0
-        return Activity(tuple(entries), running, queued, done, failed, watching)
+        self._prune_finished()
+        return Activity(tuple(entries), running, queued, done, failed, watching,
+                        tuple(self._finished))
 
 
 def summarise(lanes: Iterable[JobLane]) -> Activity:

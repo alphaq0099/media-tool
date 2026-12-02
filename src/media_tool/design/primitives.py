@@ -954,6 +954,7 @@ class LiveChip(QWidget):
         self._state = state
         self._percent = percent
         self._hover = False
+        self._selected = False
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(26)
         metrics = QFontMetrics(font(11.5, 600))
@@ -980,6 +981,11 @@ class LiveChip(QWidget):
             self.setToolTip(f"{self._name} — {state}")
             self.update()
 
+    def set_selected(self, selected: bool) -> None:
+        if selected != self._selected:
+            self._selected = selected
+            self.update()
+
     def enterEvent(self, event) -> None:  # noqa: N802
         self._hover = True
         self.update()
@@ -995,8 +1001,12 @@ class LiveChip(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(qcolor(self.theme.border_2 if self._hover else self.theme.border))
-        painter.setBrush(qcolor(self.theme.surface_3 if self._hover else self.theme.surface_2))
+        painter.setPen(qcolor(self.theme.accent_line if self._selected
+                              else self.theme.border_2 if self._hover
+                              else self.theme.border))
+        painter.setBrush(qcolor(self.theme.accent_soft if self._selected
+                                else self.theme.surface_3 if self._hover
+                                else self.theme.surface_2))
         painter.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, 25), 7, 7)
 
         painter.drawPixmap(9, 6, icons.pixmap(self._icon, self.theme.accent, 14))

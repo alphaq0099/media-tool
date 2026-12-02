@@ -106,9 +106,13 @@ AppContext (one per process)
 - A **JobLane** is a per-session queue and runner. Starting work in one tab never waits on
   another. There is no global semaphore.
 - **Activity** is a projection over all lanes: running, queued, done, failed, services.
-  It never throttles anything; it reports. The strip itself is one row of active
-  session chips plus a run summary — idle engines stay in the tab bar, not in a list.
-  A tab badge sums its sessions; a dot marks a busy session that is not the one on screen.
+  It never throttles anything; it reports. Collapsed, it is one row of active session
+  chips plus a run summary. Expanded, it is a task drawer with one row per running,
+  queued and recently finished job, filtered by engine. A finished row lingers for a
+  few seconds and then removes itself; the expiry timer is armed only while such a row
+  exists, so an idle window still ticks nothing. Idle engines stay in the tab bar, not
+  in a list. A tab badge sums its sessions; a dot marks a busy session that is not the
+  one on screen.
 - Closing a tab with a running job offers *Keep running* (the whole tab, with its lanes, is
   parked and can be reopened from Activity) or *Cancel*.
 - Detaching moves a tab, with every session and lane it holds, into a new top-level window.
@@ -558,7 +562,7 @@ window is untouched. Modules, all under `src/media_tool/sessions/`:
 | `workspace.py` | tab and session ids, titles, tab membership/order, window keys, detach/attach, persistence |
 | `lane.py` | `JobLane`: one condition-driven worker per busiest tab; jobs run in submission order |
 | `hub.py` | `ActivityHub` and immutable `Activity` snapshots for the strip and drawer |
-| `window.py` | `SessionWindow`, `SessionShell`, tab row, one-row Activity strip, detach, close policy |
+| `window.py` | `SessionWindow`, `SessionShell`, tab row, collapsible Activity drawer, detach, close policy |
 | `ipc.py` | `SingleInstance` local socket; a second launch forwards paths and exits |
 
 Rules the code enforces:
@@ -567,9 +571,11 @@ Rules the code enforces:
   No semaphore, no pause flag, no timer. Three tabs may run three jobs at once.
 - Every lane opens its own `Store` connection in its worker thread, so SQLite never sees a
   connection cross threads.
-- The Activity strip is read-only. It paints from lane snapshots and never gates work.
-  It shows only the sessions that are working (plus the summary); there is no
-  expandable list of idle engines, which the tab bar already covers.
+- The Activity drawer is read-only. It paints from lane snapshots and never gates work.
+  Collapsed it shows only working sessions plus the summary. Expanded it lists running,
+  queued and just-finished tasks with engine filter tabs; idle engines are still left to
+  the tab bar. Clicking a chip or row expands the drawer, selects that engine's filter
+  and reveals the owning tab, so a chip is never a dead-looking click target.
 - Closing a busy tab offers *Keep running* (default keeps the lane alive with the tab hidden;
   the Activity chip reopens it), *Cancel jobs*, or cancel the close.
 - Closing the main window is quitting: tabs are saved and return next launch. Closing one tab
@@ -579,7 +585,7 @@ Rules the code enforces:
 - Restored tabs keep inputs and settings, but their preview summary is a label only. The run
   button re-plans.
 
-See `tests/test_sessions.py` (29 tests) for the contract: schema 22→24 migration keeps rows,
+See `tests/test_sessions.py` (32 tests) for the contract: schema 22→24 migration keeps rows,
 schema-23 sessions are grouped into one tab each, a tab holds one session per engine while the
 same engine may run in another tab, two lanes run concurrently, cancel keeps later jobs, a real
 copy job runs through the shared store, detach survives a running job, quitting keeps tabs and
@@ -883,6 +889,9 @@ Rules the code enforces:
   A rollover row names the triggering file as `source` and the filled archive in `message`.
 - The watcher's `Archives` breadcrumb calls `open_in_tab(tab, "archives")`, reactivating the
   Archives session that opened it — Mode select and draft intact — rather than leaving a dead end.
+  The watcher inspector also keeps the same Mode select with Live as its current option; choosing
+  a batch mode returns to that Archives session and applies the mode there, so the dropdown is
+  never missing after the door.
 - The password is only a `private_values` handle in the session; it is resolved to a 7z token
   while writing and forgotten in a `finally`.
 - Validation refuses the watched folder itself as the destination and an encrypted CBZ. A
@@ -900,8 +909,8 @@ the grid.
 
 ## 10. Testing
 
-- Existing pytest suite must stay green at every milestone. Last run: 1248 passed, 7 skipped
-  (33:29 on Windows). M5 added 22 watcher tests plus the Archives Mode door test on top of the
+- Existing pytest suite must stay green at every milestone. Last run: 1252 passed, 7 skipped
+  (29:04 on Windows). M5 added 22 watcher tests plus the Archives Mode door test on top of the
   effective 1224 at M4. The M4 run added 20 tests; the store-path bridge case and the
   manager root case were added after collection and pass with the rest (effective 1224). M3
   closed at 1202 (including one timing assertion that passed on its own); M2 was 1128.

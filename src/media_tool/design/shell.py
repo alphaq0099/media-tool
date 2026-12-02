@@ -1075,6 +1075,8 @@ class RunBar(QFrame):
 
 # --------------------------------------------------------------------------- activity
 class JobRow(QFrame):
+    clicked = Signal()
+
     def __init__(
         self,
         theme: Theme,
@@ -1089,11 +1091,17 @@ class JobRow(QFrame):
         tone: str = "live",
         running: bool = False,
         dim_bar: bool = False,
+        show_actions: bool = True,
+        clickable: bool = False,
     ):
         super().__init__()
         self.theme = theme
+        self._dim_bar = dim_bar
+        self._clickable = clickable
         self.setObjectName("JobRow")
         self.setMinimumHeight(50)
+        if clickable:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
         grid = QGridLayout(self)
         grid.setContentsMargins(12, 8, 12, 8)
         grid.setSpacing(12)
@@ -1119,8 +1127,10 @@ class JobRow(QFrame):
         main = QVBoxLayout()
         main.setContentsMargins(0, 0, 0, 0)
         main.setSpacing(0)
-        main.addWidget(label(title, size=12.5, weight=600, name="JobTitle", color=theme.text))
-        main.addWidget(label(subtitle, size=11, name="JobSub", color=theme.text_3))
+        self._title_label = label(title, size=12.5, weight=600, name="JobTitle", color=theme.text)
+        self._subtitle_label = label(subtitle, size=11, name="JobSub", color=theme.text_3)
+        main.addWidget(self._title_label)
+        main.addWidget(self._subtitle_label)
         grid.addLayout(main, 0, 1)
 
         progress = QVBoxLayout()
@@ -1128,15 +1138,19 @@ class JobRow(QFrame):
         progress.setSpacing(5)
         line = QHBoxLayout()
         line.setContentsMargins(0, 0, 0, 0)
-        line.addWidget(
-            label(progress_text, size=10.5, mono=True, name="JobProgressText", color=theme.text_3)
+        self._progress_text_label = label(
+            progress_text, size=10.5, mono=True, name="JobProgressText", color=theme.text_3
         )
+        self._percent_label = label(
+            percent, size=10.5, mono=True, name="JobProgressText", color=theme.text_3
+        )
+        line.addWidget(self._progress_text_label)
         line.addStretch(1)
-        line.addWidget(label(percent, size=10.5, mono=True, name="JobProgressText", color=theme.text_3))
+        line.addWidget(self._percent_label)
         progress.addLayout(line)
-        bar = ProgressBar(theme)
-        bar.set_value(value, 90 if dim_bar else 255)
-        progress.addWidget(bar)
+        self._bar = ProgressBar(theme)
+        self._bar.set_value(value, 90 if dim_bar else 255)
+        progress.addWidget(self._bar)
         grid.addLayout(progress, 0, 2)
 
         state_row = QHBoxLayout()
@@ -1150,18 +1164,39 @@ class JobRow(QFrame):
             "err": theme.danger,
         }.get(tone, theme.text_3)
         state_row.addWidget(Dot(tone_colour), 0, Qt.AlignmentFlag.AlignVCenter)
-        state_row.addWidget(
-            label(state, size=11.5, name="JobState", color=theme.ok if tone == "ok" else theme.text_2)
+        self._state_label = label(
+            state, size=11.5, name="JobState", color=theme.ok if tone == "ok" else theme.text_2
         )
+        state_row.addWidget(self._state_label)
         grid.addLayout(state_row, 0, 3)
 
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(2)
         actions.addStretch(1)
-        actions.addWidget(IconButton(theme, "pause" if running else "play", size=13, box=24))
-        actions.addWidget(IconButton(theme, "x", size=13, box=24))
+        if show_actions:
+            actions.addWidget(IconButton(theme, "pause" if running else "play", size=13, box=24))
+            actions.addWidget(IconButton(theme, "x", size=13, box=24))
+        elif clickable:
+            open_button = IconButton(theme, "external", size=13, box=24, tooltip="Open")
+            open_button.clicked.connect(self.clicked.emit)
+            actions.addWidget(open_button)
         grid.addLayout(actions, 0, 4)
+
+    def set_progress(self, value: float, percent: str | None = None,
+                     progress_text: str | None = None, state: str | None = None) -> None:
+        """Update a live row in place so progress does not rebuild the strip."""
+        self._bar.set_value(max(0.0, min(1.0, value)), 90 if self._dim_bar else 255)
+        if percent is not None:
+            self._percent_label.setText(percent)
+        if progress_text is not None:
+            self._progress_text_label.setText(progress_text)
+        if state is not None:
+            self._state_label.setText(state)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if self._clickable and event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
 
 
 class ActivityBar(QFrame):

@@ -12,11 +12,12 @@ state without a timer.
 """
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any, Iterable
 
-from PySide6.QtCore import QByteArray, QObject, Qt, QThread, Signal
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import QByteArray, QObject, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QFontMetrics, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -32,9 +34,14 @@ from PySide6.QtWidgets import (
 
 from ..design import icons
 from ..design.fonts import ensure_fonts, font
-from ..design.primitives import Button, IconButton, LiveChip, Mark, label
+from ..design.primitives import (
+    Button,
+    LiveChip,
+    Segmented,
+    label,
+)
 from ..design.qss import build_qss
-from ..design.shell import Rail, Tab, TabStrip, TitleBar
+from ..design.shell import JobRow, Rail, Tab, TabStrip, TitleBar
 from ..design.tokens import SIZES, THEMES, Theme
 from ..engines import EngineLoader
 from ..jobs import Store
@@ -146,7 +153,7 @@ class SessionView(QObject):
         self.bridge.event.connect(self._apply)
         self.bridge.service.connect(self._apply_service)
         shell.hub.register(self.lane, state.label, engine_icon(state.engine_id),
-                           watcher=self.watcher)
+                           watcher=self.watcher, engine_id=state.engine_id)
         self.status = ""
         self._tasks: set[QThread] = set()
         self._scans: set[ScanWorker] = set()
@@ -221,6 +228,9 @@ class SessionView(QObject):
             status = f"{round(event.progress * 100)}%"
         elif event.kind in ("finished", "failed", "cancelled"):
             status = event.kind
+            self.shell.hub.record_finished(
+                self.state.id, event.title or self.state.title, event.state,
+                event.message)
             # A rename changes this session's own inputs; let the current pane
             # adopt committed names once, without polling the store.
             self.changed.emit()
@@ -367,20 +377,40 @@ class SessionView(QObject):
 
 
 class ActivityStrip(QFrame):
-    """The one-row progress strip: active sessions only, as in the prototype.
+    """The expandable activity drawer: active, queued and recently finished work.
 
-    There is no expandable session list. Idle tabs are already visible in the
-    tab bar; the strip exists to show work in progress and to jump to the tab
-    that owns it.
+    Collapsed it is one quiet row of live chips. Expanded it lists one row per
+    task, filtered by engine, and keeps a finished task for a few seconds so its
+    result is visible. Idle windows have no timer: the expiry timer is armed
+    only while a finished row is waiting to disappear.
     """
 
     sessionActivated = Signal(str)
+    expired = Signal()
+    clearRequested = Signal()
+
+    FILTERS = (
+        ("All", ""),
+        ("Images", "images"),
+        ("Video", "video"),
+        ("Audio", "audio"),
+        ("Documents", "documents"),
+        ("Archives", "archives"),
+        ("Live archive", "live_archive"),
+        ("Folders", "folders"),
+        ("Rename", "rename"),
+    )
 
     def __init__(self, theme: Theme):
         super().__init__()
         self.theme = theme
+        self._expanded = False
+        self._filter = ""
         self._chips: list[LiveChip] = []
         self._chip_shape: tuple | None = None
+        self._activity: Activity | None = None
+        self._rows: list[JobRow] = []
+        self._row_shape: tuple | None = None
         self.setObjectName("ActivityStrip")
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
@@ -392,9 +422,26 @@ class ActivityStrip(QFrame):
         row.setContentsMargins(14, 0, 14, 0)
         row.setSpacing(10)
 
-        title = label("ACTIVITY", size=11, weight=700, name="ActivityTitle",
-                      color=theme.text_2, spacing=0.6)
-        row.addWidget(title)
+        self.toggle = QPushButton()
+        self.toggle.setObjectName("ActivityToggle")
+        self.toggle.setFixedHeight(28)
+        self.toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        toggle_row = QHBoxLayout(self.toggle)
+        toggle_row.setContentsMargins(8, 0, 8, 0)
+        toggle_row.setSpacing(7)
+        self._title = label("ACTIVITY", size=11, weight=700, name="ActivityTitle",
+                            color=theme.text_2, spacing=0.6)
+        self._title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        toggle_row.addWidget(self._title)
+        self._chevron = QLabel()
+        self._chevron.setFixedSize(14, 14)
+        self._chevron.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        toggle_row.addWidget(self._chevron)
+        metrics = QFontMetrics(self._title.font())
+        self.toggle.setFixedWidth(
+            8 + metrics.horizontalAdvance("ACTIVITY") + 7 + 14 + 8)
+        self.toggle.clicked.connect(self.toggle_expanded)
+        row.addWidget(self.toggle)
 
         self.chips = QHBoxLayout()
         self.chips.setContentsMargins(0, 0, 0, 0)
@@ -404,15 +451,85 @@ class ActivityStrip(QFrame):
         self.summary = label("Nothing running", size=11.5, color=theme.text_3)
         self.summary.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         row.addWidget(self.summary)
+
+        self.clear_button = Button(theme, "Clear finished", variant="ghost", small=True)
+        self.clear_button.setVisible(False)
+        self.clear_button.clicked.connect(self.clearRequested.emit)
+        row.addWidget(self.clear_button)
         column.addWidget(head)
+
+        self.body = QWidget()
+        body_column = QVBoxLayout(self.body)
+        body_column.setContentsMargins(14, 0, 14, 10)
+        body_column.setSpacing(6)
+        self.filters = Segmented(
+            theme, [text for text, _value in self.FILTERS], index=0,
+            on_change=self._filter_changed)
+        body_column.addWidget(self.filters)
+
+        self.scroll = QScrollArea()
+        self.scroll.setObjectName("ActivityRows")
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.rows_host = QWidget()
+        self.rows_host.setObjectName("ActivityRowsBody")
+        self.rows_layout = QVBoxLayout(self.rows_host)
+        self.rows_layout.setContentsMargins(0, 0, 0, 0)
+        self.rows_layout.setSpacing(6)
+        self.scroll.setWidget(self.rows_host)
+        body_column.addWidget(self.scroll)
+        self.body.setVisible(False)
+        column.addWidget(self.body)
+
+        self._expiry = QTimer(self)
+        self._expiry.setSingleShot(True)
+        self._expiry.timeout.connect(self._on_expiry)
+        self._sync()
+
+    # -- expansion -----------------------------------------------------
+    def toggle_expanded(self) -> None:
+        self.set_expanded(not self._expanded)
+
+    def set_expanded(self, expanded: bool) -> None:
+        expanded = bool(expanded)
+        if expanded == self._expanded:
+            self._sync()
+            return
+        self._expanded = expanded
+        self._sync()
+        if expanded and self._activity is not None:
+            self._row_shape = None
+            self._render_rows(self._activity)
+
+    def _sync(self) -> None:
+        self._chevron.setPixmap(
+            icons.pixmap("chev", self.theme.text_2, 14)
+            if self._expanded
+            else icons.rotated("chev", self.theme.text_2, 14, 180))
+        for index in range(self.chips.count()):
+            widget = self.chips.itemAt(index).widget()
+            if widget is not None:
+                widget.setVisible(not self._expanded)
+        self.clear_button.setVisible(self._expanded)
+        self.body.setVisible(self._expanded)
+        self.updateGeometry()
+        self.layout().invalidate()
+        self.setMinimumHeight(self._expanded_height() if self._expanded else 0)
+
+    def _expanded_height(self) -> int:
+        # header + filter row + the scrollable rows + the body margins
+        return SIZES["activity"] + 1 + 30 + self.scroll.height() + 10
 
     # -- data ----------------------------------------------------------
     def refresh(self, activity: Activity) -> None:
+        self._activity = activity
         self.summary.setText(activity.summary())
+        self.clear_button.setEnabled(bool(activity.finished))
         visible = [entry for entry in activity.entries if entry.status.busy][:3]
         shape = tuple((entry.session_id, entry.label, entry.icon,
                        entry.status.running is not None, entry.status.queued,
-                       entry.status.live_state)
+                       entry.status.live_state, entry.engine_id)
                       for entry in visible)
         if shape != self._chip_shape:
             self._chip_shape = shape
@@ -427,6 +544,9 @@ class ActivityStrip(QFrame):
             else:
                 chip.set_progress(None)
                 chip.set_state(f"{entry.status.queued} waiting")
+        if self._expanded:
+            self._render_rows(activity)
+        self._schedule_expiry(activity)
 
     def _clear_layout(self, layout) -> None:
         while layout.count():
@@ -450,14 +570,191 @@ class ActivityStrip(QFrame):
                 state=(entry.status.live_state or
                        ("running" if entry.status.running else f"{entry.status.queued} waiting")),
             )
-            chip.clicked.connect(lambda _=False, session_id=entry.session_id:
-                                 self.sessionActivated.emit(session_id))
+            chip.clicked.connect(
+                lambda _=False, session_id=entry.session_id, engine_id=entry.engine_id:
+                self._activate(session_id, engine_id))
+            chip.setVisible(not self._expanded)
             self.chips.addWidget(chip)
             self._chips.append(chip)
         if not entries:
-            self.chips.addWidget(label("No active jobs", size=11.5,
-                                       color=self.theme.text_3))
+            empty = label("No active jobs", size=11.5, color=self.theme.text_3)
+            empty.setVisible(not self._expanded)
+            self.chips.addWidget(empty)
         self.chips.addStretch(1)
+
+    def _activate(self, session_id: str, engine_id: str) -> None:
+        """A chip is a shortcut: open its drawer and bring its tab forward."""
+        self.set_expanded(True)
+        self._select_filter(engine_id)
+        self.sessionActivated.emit(session_id)
+
+    def _select_filter(self, engine_id: str) -> None:
+        index = next((position for position, (_text, value)
+                      in enumerate(self.FILTERS) if value == engine_id), 0)
+        if index != self.filters.current():
+            self.filters.set_index(index)
+        else:
+            self._filter_changed(index)
+
+    def _filter_changed(self, index: int) -> None:
+        self._filter = self.FILTERS[index][1] if 0 <= index < len(self.FILTERS) else ""
+        if self._expanded and self._activity is not None:
+            self._row_shape = None
+            self._render_rows(self._activity)
+
+    # -- rows ----------------------------------------------------------
+    def _allowed(self, engine_id: str) -> bool:
+        if not self._filter:
+            return True
+        if engine_id == self._filter:
+            return True
+        # The watcher is an Archives door, so it belongs in that filter too.
+        return self._filter == "archives" and engine_id == "live_archive"
+
+    def _specs(self, activity: Activity) -> list[dict]:
+        specs: list[dict] = []
+        for entry in activity.entries:
+            status = entry.status
+            if not status.busy or not self._allowed(entry.engine_id):
+                continue
+            if status.live_state in ("watching", "paused"):
+                watching = status.live_state == "watching"
+                specs.append({
+                    "key": f"live:{entry.session_id}",
+                    "kind": "live",
+                    "session_id": entry.session_id,
+                    "icon": entry.icon or "archive",
+                    "title": entry.label or "Live archive",
+                    "subtitle": f"{entry.label or 'Live archive'} · "
+                                f"{status.live_done} archived",
+                    "progress_text": f"{status.live_done} archived",
+                    "percent": "idle",
+                    "value": 1.0 if watching else 0.0,
+                    "state": "Watching" if watching else "Paused",
+                    "tone": "live" if watching else "warn",
+                    "running": True,
+                    "dim_bar": True,
+                })
+                continue
+            if status.running:
+                percent = round(status.progress * 100)
+                specs.append({
+                    "key": f"run:{entry.session_id}",
+                    "kind": "running",
+                    "session_id": entry.session_id,
+                    "icon": entry.icon or "grid",
+                    "title": status.running_title or entry.label,
+                    "subtitle": f"{entry.label} · running",
+                    "progress_text": f"{percent}% complete",
+                    "percent": f"{percent}%",
+                    "value": status.progress,
+                    "state": "Running",
+                    "tone": "live",
+                    "running": True,
+                    "dim_bar": False,
+                })
+            queued = list(status.queued_titles)
+            if not queued and status.queued:
+                queued = [status.next_title or entry.label]
+            for position, title in enumerate(queued):
+                specs.append({
+                    "key": f"queue:{entry.session_id}:{position}:{title}",
+                    "kind": "queued",
+                    "session_id": entry.session_id,
+                    "icon": entry.icon or "grid",
+                    "title": title or entry.label,
+                    "subtitle": f"{entry.label} · queued",
+                    "progress_text": "waiting for start",
+                    "percent": "—",
+                    "value": 0.0,
+                    "state": "Queued",
+                    "tone": "warn",
+                    "running": False,
+                    "dim_bar": False,
+                })
+        for task in activity.finished:
+            if not self._allowed(task.engine_id):
+                continue
+            passed = task.state in ("succeeded", "completed with skips", "finished")
+            specs.append({
+                "key": f"done:{task.session_id}:{task.at}:{task.title}",
+                "kind": "finished",
+                "session_id": task.session_id,
+                "icon": task.icon or "grid",
+                "title": task.title,
+                "subtitle": f"{task.label} · finished {task.when}",
+                "progress_text": "completed" if passed else task.state,
+                "percent": "100%" if passed else "—",
+                "value": 1.0 if passed else 0.0,
+                "state": "Done" if passed else task.state.title(),
+                "tone": "ok" if passed else "err",
+                "running": False,
+                "dim_bar": False,
+            })
+        return specs
+
+    def _render_rows(self, activity: Activity) -> None:
+        specs = self._specs(activity)
+        shape = tuple((spec["key"], spec["title"], spec["subtitle"],
+                       spec["state"], spec["tone"]) for spec in specs)
+        if shape != self._row_shape:
+            self._row_shape = shape
+            self._rebuild_rows(specs)
+            return
+        for spec, row in zip(specs, self._rows):
+            if spec["kind"] in ("running", "live"):
+                row.set_progress(spec["value"], spec["percent"],
+                                 spec["progress_text"], spec["state"])
+
+    def _rebuild_rows(self, specs: list[dict]) -> None:
+        self._clear_layout(self.rows_layout)
+        self._rows = []
+        for spec in specs:
+            row = JobRow(
+                self.theme,
+                icon=spec["icon"],
+                title=spec["title"],
+                subtitle=spec["subtitle"],
+                progress_text=spec["progress_text"],
+                percent=spec["percent"],
+                value=spec["value"],
+                state=spec["state"],
+                tone=spec["tone"],
+                running=spec["running"],
+                dim_bar=spec["dim_bar"],
+                show_actions=False,
+                clickable=True,
+            )
+            row.clicked.connect(
+                lambda _=False, session_id=spec["session_id"]:
+                self.sessionActivated.emit(session_id))
+            self.rows_layout.addWidget(row)
+            self._rows.append(row)
+        if not specs:
+            self.rows_layout.addWidget(label(
+                "No tasks for this filter.", size=11.5, color=self.theme.text_3))
+        self.rows_layout.addStretch(1)
+        height = 40 if not specs else min(260, len(specs) * 56 + 4)
+        self.scroll.setFixedHeight(height)
+        self.updateGeometry()
+        if self._expanded:
+            self.setMinimumHeight(self._expanded_height())
+
+    # -- finished rows -------------------------------------------------
+    def _schedule_expiry(self, activity: Activity) -> None:
+        if not activity.finished:
+            self._expiry.stop()
+            return
+        remaining = min(task.expires_at - time.monotonic()
+                        for task in activity.finished)
+        if remaining <= 0:
+            QTimer.singleShot(0, self.expired.emit)
+            return
+        self._expiry.start(max(50, int(remaining * 1000) + 50))
+
+    def _on_expiry(self) -> None:
+        self.expired.emit()
+
 
 
 class TabPage(QWidget):
@@ -620,6 +917,8 @@ class SessionWindow(QMainWindow):
 
         self.activity = ActivityStrip(self.theme)
         self.activity.sessionActivated.connect(self.shell.reveal)
+        self.activity.expired.connect(self.shell.refresh)
+        self.activity.clearRequested.connect(self.shell.clear_finished)
         root.addWidget(self.activity)
         self.root = root
         self.setCentralWidget(central)
@@ -903,6 +1202,8 @@ class SessionWindow(QMainWindow):
         old = self.activity
         self.activity = ActivityStrip(theme)
         self.activity.sessionActivated.connect(self.shell.reveal)
+        self.activity.expired.connect(self.shell.refresh)
+        self.activity.clearRequested.connect(self.shell.clear_finished)
         self.root.replaceWidget(old, self.activity)
         old.deleteLater()
         for page in self.pages.values():
@@ -1443,6 +1744,11 @@ class SessionShell(QObject):
 
     def activity(self) -> Activity:
         return self.hub.snapshot()
+
+    def clear_finished(self) -> None:
+        """Drop the just-finished rows; the job store keeps the real history."""
+        self.hub.clear_finished()
+        self.refresh()
 
     # -- theme -----------------------------------------------------------
     def swap_pane(self, view: SessionView, old: SessionPane) -> None:

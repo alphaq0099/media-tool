@@ -56,6 +56,8 @@ class LaneStatus:
     live_skipped: int = 0
     live_bytes: int = 0
     closed: bool = False
+    next_title: str = ""
+    queued_titles: tuple[str, ...] = ()
 
     @property
     def busy(self) -> bool:
@@ -197,6 +199,8 @@ class JobLane:
                 done=self._done,
                 failed=self._failed,
                 closed=self._closed,
+                next_title=self._queue[0].title if self._queue else "",
+                queued_titles=tuple(entry.title for entry in self._queue),
             )
 
     def pending(self) -> tuple[str, ...]:

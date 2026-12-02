@@ -450,9 +450,15 @@ QLabel#RunEst {
 }
 
 /* ---------- activity ---------- */
-QFrame#ActivityBar {
+QFrame#ActivityBar,
+QFrame#ActivityStrip {
     background: %(surface)s;
     border-top: 1px solid %(border)s;
+}
+QScrollArea#ActivityRows,
+QWidget#ActivityRowsBody {
+    background: transparent;
+    border: none;
 }
 QLabel#ActivityTitle {
     color: %(text_2)s;
