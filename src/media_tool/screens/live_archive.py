@@ -22,12 +22,14 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPushButton,
     QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
+from ..design.fonts import font
 from ..design.primitives import (
     Button,
     Chip,
@@ -139,7 +141,13 @@ class LiveArchiveScreen(QWidget):
         row = QHBoxLayout(head)
         row.setContentsMargins(18, 0, 18, 0)
         row.setSpacing(12)
-        row.addWidget(label("Archives", size=13, color=self.theme.text_3, name="Crumb"))
+        self.crumb = QPushButton("Archives")
+        self.crumb.setObjectName("CrumbLink")
+        self.crumb.setFont(font(13))
+        self.crumb.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.crumb.setFixedHeight(22)
+        self.crumb.clicked.connect(self._open_archives)
+        row.addWidget(self.crumb)
         row.addWidget(label("/", size=13, color=self.theme.text_3, name="CrumbSep"))
         row.addWidget(label("Live Archive", size=14.5, weight=600,
                             color=self.theme.text, name="CrumbStrong"))
@@ -150,6 +158,17 @@ class LiveArchiveScreen(QWidget):
         self.log_button.clicked.connect(self.show_log)
         row.addWidget(self.log_button)
         return head
+
+    def _open_archives(self) -> None:
+        """Return to the Archives session that opened this watcher, in this tab.
+
+        The watcher is a door, not a mode: the Archives draft, its Mode select
+        and its inputs are still in the tab's session list, so this reactivates
+        that page instead of building a new one.
+        """
+        tab = str(getattr(self.session, "tab", "") or "")
+        if tab:
+            self.view.shell.open_in_tab(tab, "archives")
 
     def _body(self) -> QWidget:
         body = QWidget()
@@ -962,7 +981,29 @@ class LiveArchiveScreen(QWidget):
             self.archive_column.addWidget(line)
             self._archive_rows.append(line)
 
+    @staticmethod
+    def _visible_rows(rows) -> list[dict[str, Any]]:
+        """Show one row per file once it has a result.
+
+        A file writes two journal rows by design — settled, then archived — but
+        the feed and the log answer "what happened to my files", so the waiting
+        row steps aside as soon as the same file is archived or fails.
+        """
+        terminal: set[str] = set()
+        hidden: set[int] = set()
+        for index in range(len(rows) - 1, -1, -1):
+            row = rows[index]
+            action = str(row.get("action") or "")
+            source = str(row.get("source") or "")
+            if action == "settled":
+                if source in terminal:
+                    hidden.add(index)
+            elif action in ("archived", "failed"):
+                terminal.add(source)
+        return [row for index, row in enumerate(rows) if index not in hidden]
+
     def _sync_feed(self, rows) -> None:
+        rows = self._visible_rows(rows)
         signature = tuple((row.get("at"), row.get("action"), row.get("source"),
                            row.get("target"), row.get("message")) for row in rows)
         if signature == self._feed_signature:
@@ -1035,7 +1076,7 @@ class LiveArchiveScreen(QWidget):
         column = QVBoxLayout(page)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(6)
-        rows = self.view.watcher_recent(MAX_FEED)
+        rows = self._visible_rows(self.view.watcher_recent(MAX_FEED))
         if not rows:
             column.addWidget(label("No events yet. Start the watcher and drop a file "
                                    "into the watched folder.", size=12,

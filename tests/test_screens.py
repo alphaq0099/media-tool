@@ -1122,6 +1122,13 @@ def test_archives_live_mode_opens_the_watcher_in_this_tab(opened_archives):
     assert view.pane.screen is screen
     assert screen.mode_select.select.currentIndex() == ARCHIVE_MODES.index("combined")
 
+    # And the watcher's breadcrumb is the return path: it reactivates the same
+    # Archives page in this tab, Mode select included.
+    shell.open_in_tab(tab, "live_archive")
+    watcher.pane.screen.crumb.click()
+    assert shell.workspace.tab(tab).active == view.state.id
+    assert screen.mode_select.select.currentIndex() == ARCHIVE_MODES.index("combined")
+
 
 def test_archives_encryption_keeps_passwords_out_of_settings(opened_archives):
     from media_tool.private_values import resolve

@@ -179,7 +179,7 @@ class Context:
 
 
 class Recorder:
-    """A fake archiver that writes a small file under the requested name."""
+    """A fake archiver that grows the requested archive like an append."""
 
     def __init__(self):
         self.calls: list[tuple[str, tuple[Path, ...]]] = []
@@ -190,9 +190,12 @@ class Recorder:
         batch = tuple(Path(source) for source in sources)
         self.calls.append((name, batch))
         target = Path(str(settings["destination"])) / name
-        target.write_bytes(b"archive")
-        return ArchiveOutcome(True, target, sum(path.stat().st_size for path in batch),
-                              "Verified and committed.")
+        previous = target.stat().st_size if target.exists() else 0
+        payload = sum(path.stat().st_size for path in batch)
+        with target.open("ab") as stream:
+            stream.write(b"x" * payload)
+        return ArchiveOutcome(True, target, previous + payload,
+                              "Appended and verified.")
 
 
 def _workspace(tmp_path: Path):
@@ -215,7 +218,7 @@ def _workspace(tmp_path: Path):
     return settings, watch, destination
 
 
-def _service(tmp_path: Path, archiver, *, settings=None, skip_existing=False):
+def _service(tmp_path: Path, archiver=None, *, settings=None, skip_existing=False):
     from media_tool.engines.builtin.live_archive.service import Journal, LiveArchiveService
 
     if settings is None:
@@ -224,10 +227,11 @@ def _service(tmp_path: Path, archiver, *, settings=None, skip_existing=False):
         watch = Path(str(settings["watch_folder"]))
         destination = Path(str(settings["destination"]))
     journal = Journal(tmp_path / "journal.jsonl")
+    options = {} if archiver is None else {"archiver": archiver}
     service = LiveArchiveService(
         settings, Context(tmp_path), journal,
-        watcher_factory=FakeWatcher, archiver=archiver, trash=None,
-        skip_existing=skip_existing)
+        watcher_factory=FakeWatcher, trash=None, skip_existing=skip_existing,
+        **options)
     return service, journal, watch, destination
 
 
@@ -240,44 +244,58 @@ def _wait(predicate, timeout: float = 5.0) -> bool:
     return predicate()
 
 
-def test_one_archive_per_settled_batch(tmp_path):
+def test_batches_append_to_one_archive(tmp_path):
     recorder = Recorder()
     service, journal, watch, destination = _service(tmp_path, recorder)
     first = watch / "first.txt"
     first.write_text("first", encoding="utf-8")
+    second = watch / "second.txt"
+    second.write_text("second", encoding="utf-8")
 
     service._stage(first)
     service._flush()
+    service._stage(second)
+    service._flush()
 
-    assert recorder.calls[0][0] == "Inbox.7z"
+    assert [call[0] for call in recorder.calls] == ["Inbox.7z", "Inbox.7z"]
     assert [path.name for path in destination.iterdir()] == ["Inbox.7z"]
     snapshot = service.snapshot()
     assert snapshot["archives"] == [
-        {"name": "Inbox.7z", "size": 5, "files": 1, "state": "active"}]
-    assert snapshot["stats"]["archived"] == 1
-    assert snapshot["current"]["name"] == "Inbox1.7z"
+        {"name": "Inbox.7z", "size": 11, "files": 2, "state": "active"}]
+    assert snapshot["stats"]["archived"] == 2
+    assert snapshot["stats"]["bytes"] == 11
+    assert snapshot["stats"]["rolls"] == 0
+    assert snapshot["current"]["name"] == "Inbox.7z"
     actions = [row["action"] for row in journal.recent()]
-    assert actions == ["settled", "archived"]
+    assert actions == ["settled", "archived", "settled", "archived"]
 
 
-def test_the_next_batch_rolls_to_the_next_name(tmp_path):
+def test_the_limit_rolls_to_the_next_name(tmp_path):
+    settings, watch, destination = _workspace(tmp_path)
+    settings["limit_mb"] = 1
     recorder = Recorder()
-    service, journal, watch, _destination = _service(tmp_path, recorder)
+    service, journal, _watch, _destination = _service(
+        tmp_path, recorder, settings=settings)
 
-    for name in ("a.txt", "b.txt"):
+    for name in ("a.bin", "b.bin", "c.bin"):
         source = watch / name
-        source.write_text(name, encoding="utf-8")
+        source.write_bytes(b"x" * 700_000)
         service._stage(source)
         service._flush()
 
-    assert [call[0] for call in recorder.calls] == ["Inbox.7z", "Inbox1.7z"]
+    # The first two batches grow Inbox past the limit; only the third rolls.
+    assert [call[0] for call in recorder.calls] == [
+        "Inbox.7z", "Inbox.7z", "Inbox1.7z"]
     snapshot = service.snapshot()
     assert [row["name"] for row in snapshot["archives"]] == ["Inbox.7z", "Inbox1.7z"]
+    assert [row["state"] for row in snapshot["archives"]] == ["full", "active"]
     assert snapshot["stats"]["rolls"] == 1
-    assert snapshot["current"]["name"] == "Inbox2.7z"
+    assert snapshot["current"]["name"] == "Inbox1.7z"
+    rollover = [row for row in journal.recent() if row["action"] == "rollover"]
+    assert rollover and "reached 1 MB" in rollover[0]["message"]
 
 
-def test_the_size_limit_splits_a_batch_instead_of_skipping_files(tmp_path):
+def test_a_batch_can_cross_the_limit_without_splitting(tmp_path):
     settings, watch, destination = _workspace(tmp_path)
     settings["limit_mb"] = 1
     recorder = Recorder()
@@ -289,16 +307,17 @@ def test_the_size_limit_splits_a_batch_instead_of_skipping_files(tmp_path):
         source.write_bytes(b"x" * 600_000)
         paths.append(source)
 
+    # Both settled files belong to the same batch; the limit never skips one,
+    # it only decides which archive the next batch joins.
     service._stage(paths[0])
-    service._stage(paths[1])  # 1.2 MB would pass the 1 MB rollover
+    service._stage(paths[1])
     service._flush()
 
-    # The first file was flushed alone when the second crossed the limit.
-    assert [call[0] for call in recorder.calls] == ["Inbox.7z", "Inbox1.7z"]
-    assert recorder.calls[0][1] == (paths[0],)
-    assert recorder.calls[1][1] == (paths[1],)
+    assert [call[0] for call in recorder.calls] == ["Inbox.7z"]
+    assert recorder.calls[0][1] == (paths[0], paths[1])
     snapshot = service.snapshot()
     assert snapshot["stats"]["archived"] == 2
+    assert snapshot["stats"]["bytes"] == 1_200_000
     assert snapshot["stats"]["rolls"] == 1
     rollover = [row for row in journal.recent() if row["action"] == "rollover"]
     assert rollover and "reached 1 MB" in rollover[0]["message"]
@@ -372,6 +391,82 @@ def test_a_failed_batch_can_be_retried(tmp_path):
 
 # ---------------------------------------------------------------------------
 # The engine manifest and the screen
+
+
+def test_zip_appends_verified_entries(tmp_path):
+    import zipfile
+
+    settings, watch, destination = _workspace(tmp_path)
+    settings.update({"archive_format": "zip", "archive_level": 0})
+    service, _journal, _watch, destination = _service(
+        tmp_path, None, settings=settings)
+    first = watch / "one.txt"
+    first.write_bytes(b"first file")
+    second = watch / "two.txt"
+    second.write_bytes(b"second file")
+
+    service._stage(first)
+    service._flush()
+    service._stage(second)
+    service._flush()
+
+    target = destination / "Inbox.zip"
+    with zipfile.ZipFile(target) as archive:
+        assert archive.namelist() == ["one.txt", "two.txt"]
+        assert archive.read("one.txt") == b"first file"
+        assert archive.read("two.txt") == b"second file"
+        assert archive.testzip() is None
+    snapshot = service.snapshot()
+    assert [row["name"] for row in snapshot["archives"]] == ["Inbox.zip"]
+    assert snapshot["archives"][0]["files"] == 2
+    assert snapshot["stats"]["bytes"] == target.stat().st_size
+
+
+def test_zip_appends_a_duplicate_name_without_overwriting(tmp_path):
+    import zipfile
+
+    settings, watch, destination = _workspace(tmp_path)
+    settings.update({"archive_format": "zip", "archive_level": 0})
+    service, _journal, _watch, destination = _service(
+        tmp_path, None, settings=settings)
+    first = tmp_path / "a" / "photo.jpg"
+    second = tmp_path / "b" / "photo.jpg"
+    first.parent.mkdir()
+    second.parent.mkdir()
+    first.write_bytes(b"one")
+    second.write_bytes(b"two")
+
+    service._stage(first)
+    service._flush()
+    service._stage(second)
+    service._flush()
+
+    with zipfile.ZipFile(destination / "Inbox.zip") as archive:
+        assert archive.namelist() == ["photo.jpg", "photo (2).jpg"]
+        assert archive.read("photo.jpg") == b"one"
+        assert archive.read("photo (2).jpg") == b"two"
+
+
+def test_seven_archive_appends_entries(tmp_path):
+    from media_tool.seven_archive import seven_run
+    from media_tool.tool_paths import resolve_tool
+
+    if resolve_tool("7z") is None:
+        pytest.skip("7-Zip is not installed")
+    settings, watch, destination = _workspace(tmp_path)
+    service, _journal, _watch, destination = _service(
+        tmp_path, None, settings=settings)
+    for name in ("one.txt", "two.txt"):
+        source = watch / name
+        source.write_bytes(name.encode())
+        service._stage(source)
+        service._flush()
+
+    target = destination / "Inbox.7z"
+    seven_run(["t", "-bso0", "-bsp0", "--", str(target)], None, lambda: False)
+    listing = seven_run(["l", "-slt", "-ba", "--", str(target)], None,
+                        lambda: False).decode("utf-8-sig")
+    assert listing.count("Path = ") == 2
 
 
 def test_engine_allows_a_destination_subfolder(tmp_path):

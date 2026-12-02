@@ -15,12 +15,12 @@ import json
 import os
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from ....core.contracts import EngineError, FileRecord, ItemResult
+from ....core.contracts import EngineError
 from .events import create_watcher, supports_watching
 from .queue import SettleQueue
 
@@ -134,161 +134,27 @@ class Journal:
 
 
 # ---------------------------------------------------------------------------
-# The default archive action, built on the Archives engine
+# The default archive action: append to the active archive
 
 
-def _plan_context(temp_dir: Path, cancelled: Callable[[], bool]):
-    class Context:
-        def __init__(self):
-            self.temp_dir = temp_dir
+def archive_with_appender(sources: Sequence[Path], settings: Mapping[str, Any],
+                          temp_dir: Path, cancelled: Callable[[], bool],
+                          progress: Callable[[int, int, str], None],
+                          *, name: str = "Inbox") -> ArchiveOutcome:
+    """Append one settled batch to the active archive and verify the result.
 
-        def cancelled(self) -> bool:
-            return cancelled()
-
-        def log(self, level: str, message: str) -> None:
-            return None
-
-    return Context()
-
-
-def _request_settings(settings: Mapping[str, Any], name: str) -> dict[str, Any]:
-    """The Archives-engine view of the watcher settings.
-
-    The watcher writes one archive per settled batch. The batch name comes from
-    the rollover rule, so it is always free and ``unique`` never has to append
-    a suffix of its own.
+    The archive grows across batches until the rollover size is reached, so a
+    file dropped an hour after the first one joins the same archive instead of
+    starting another one. A failed append leaves the previous archive intact.
     """
-    try:
-        level = int(settings.get("archive_level", 0))
-    except (TypeError, ValueError):
-        level = 0
-    if level not in (0, 1, 6, 9):
-        level = 0
-    return {
-        "destination": str(settings.get("destination") or ""),
-        "archive_mode": "combined",
-        "archive_name": str(name),
-        "archive_format": str(settings.get("archive_format") or "zip"),
-        "archive_level": level,
-        "archive_encrypt": bool(settings.get("password")),
-        "archive_encrypt_names": True,
-        "archive_hidden": True,
-        "archive_hidden_folders": True,
-        "archive_empty_dirs": True,
-        "archive_exclusions": "",
-        "collision": "unique",
-    }
-
-
-def resolve_password(settings: Mapping[str, Any]) -> str:
-    """Turn a stored handle into a runtime 7-Zip token, or raise a clear error."""
-    handle = str(settings.get("password") or "")
-    if not handle:
-        return ""
-    from ....private_values import resolve
-    from ....seven_archive import remember_password
+    from .append import append_archive
 
     try:
-        password = resolve(handle)
-    except ValueError as error:
-        raise ArchiveError(
-            "Re-enter the archive password: the saved value is no longer in memory."
-        ) from error
-    return remember_password(password)
-
-
-def archive_with_archives_engine(sources: Sequence[Path], settings: Mapping[str, Any],
-                                 temp_dir: Path, cancelled: Callable[[], bool],
-                                 progress: Callable[[int, int, str], None],
-                                 *, name: str = "Inbox") -> ArchiveOutcome:
-    """Archive one settled batch into a single named archive.
-
-    The Archives engine does the staging, writing, verification and atomic
-    commit, so a watcher archive is exactly as safe as a manual one. A batch is
-    one ``combined`` archive; the watcher never appends to a finished file.
-    """
-    from ..archives import ArchivesEngine
-
-    destination = Path(str(settings.get("destination") or ""))
-    if not destination.is_dir():
-        return ArchiveOutcome(False, message=f"The destination folder is missing: {destination}")
-
-    records = []
-    for raw in sources:
-        source = Path(raw)
-        try:
-            records.append(FileRecord(path=source, size=source.stat().st_size))
-        except OSError as error:
-            return ArchiveOutcome(False, message=str(error))
-    if not records:
-        return ArchiveOutcome(False, message="No settled files to archive.")
-
-    engine = ArchivesEngine(None)
-    merged = _request_settings(settings, name)
-    try:
-        plan = engine.plan(tuple(records), merged, _plan_context(temp_dir, cancelled))
-    except OSError as error:
-        return ArchiveOutcome(False, message=str(error))
+        target, size = append_archive(
+            sources, settings, temp_dir, cancelled, progress, name=name)
     except Exception as error:
         return ArchiveOutcome(False, message=str(error) or type(error).__name__)
-
-    errors = tuple(issue.message for issue in plan.issues
-                   if getattr(issue.severity, "value", "") == "error")
-    if errors:
-        return ArchiveOutcome(False, message="; ".join(errors[:3]), issues=errors)
-    if not plan.items:
-        return ArchiveOutcome(
-            False, message=plan.summary or "The archive engine planned no output.")
-
-    item = plan.items[0]
-    target = item.target
-    data = dict(item.data) if isinstance(item.data, Mapping) else {}
-    spec = data.get("spec")
-    token = ""
-    if isinstance(spec, dict) and settings.get("password"):
-        spec = dict(spec)
-        token = resolve_password(settings)
-        spec["password_token"] = token
-        data["spec"] = spec
-    from dataclasses import replace
-
-    item = replace(item, data=data)
-
-    class RunContext:
-        def __init__(self):
-            self.temp_dir = temp_dir
-
-        def cancelled(self) -> bool:
-            return cancelled()
-
-        def progress(self, done: int, total: int, label: str = "") -> None:
-            progress(done, total, label)
-
-        def log(self, level: str, message: str) -> None:
-            return None
-
-        def emit(self, event: str, payload: Mapping[str, Any]) -> None:
-            return None
-
-    try:
-        result: ItemResult = engine.run(item, RunContext())
-    except Exception as error:
-        return ArchiveOutcome(False, message=str(error) or type(error).__name__)
-    finally:
-        if token:
-            from ....seven_archive import forget_password
-
-            forget_password(token)
-    if not result.ok:
-        return ArchiveOutcome(False, message=result.message or "The archive failed.")
-    written = int(result.bytes_written or 0)
-    if not written:
-        try:
-            written = Path(result.target or target).stat().st_size
-        except OSError:
-            written = 0
-    return ArchiveOutcome(True, Path(result.target or target), written,
-                          result.message or "Archived.")
+    return ArchiveOutcome(True, target, size, "Appended and verified.")
 
 
 def default_trash(path: Path) -> str:
@@ -326,7 +192,7 @@ class LiveArchiveService:
 
     def __init__(self, settings: Mapping[str, Any], ctx: Any, journal: Journal, *,
                  watcher_factory: Callable[..., Any] = create_watcher,
-                 archiver: Callable[..., ArchiveOutcome] = archive_with_archives_engine,
+                 archiver: Callable[..., ArchiveOutcome] = archive_with_appender,
                  trash: Callable[[Path], str] | None = default_trash,
                  clock: Callable[[], float] = time.monotonic,
                  queue: SettleQueue | None = None,
@@ -448,6 +314,11 @@ class LiveArchiveService:
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
+            name = self._active_archive_name()
+            try:
+                existing = (self.destination / name).stat().st_size
+            except OSError:
+                existing = 0
             return {
                 "state": self._state,
                 "stats": self.stats.as_dict(),
@@ -456,8 +327,8 @@ class LiveArchiveService:
                 "paused": self._paused,
                 "archives": [dict(row) for row in self._archives],
                 "current": {
-                    "name": self._next_archive_name(),
-                    "bytes": self._pending_bytes,
+                    "name": name,
+                    "bytes": existing + self._pending_bytes,
                     "limit": self.limit_bytes,
                     "files": len(self._pending),
                 },
@@ -546,12 +417,11 @@ class LiveArchiveService:
             self._update_pending()
 
     def _stage(self, source: Path) -> None:
-        """Add one settled file to the current archive batch, rolling first.
+        """Add one settled file to the current batch.
 
-        ``limit_mb`` is the archive size, not a per-file filter: a file that
-        would push the batch past the limit starts a new archive instead of
-        being skipped. A single file larger than the limit still gets archived,
-        alone.
+        The size limit belongs to the active archive, not to a batch: files keep
+        joining the same archive until it reaches the limit, and the next batch
+        then rolls to the next name.
         """
         try:
             info = source.stat()
@@ -565,21 +435,13 @@ class LiveArchiveService:
             return
         self._handled[key] = signature
         size = int(info.st_size)
-        rolled = ""
-        if self.limit_bytes and self._pending and self._pending_bytes + size > self.limit_bytes:
-            full = self._next_archive_name()
-            self._flush()
-            rolled = f"{full} reached {self.limit_bytes / 1_000_000:g} MB"
         self._pending.append(source)
         self._pending_bytes += size
         self._record("settled", source, size=size,
                      message="Settled; waiting to be archived.")
-        if rolled:
-            self._record("rollover", source,
-                         target=self._next_archive_name(), message=rolled)
 
     def _flush(self, *, allow_cancel: bool = True) -> None:
-        """Archive the current batch as one verified, atomically committed file."""
+        """Append the current batch to the active archive and verify the result."""
         if allow_cancel:
             if not self._flush_lock.acquire(blocking=False):
                 return
@@ -592,7 +454,7 @@ class LiveArchiveService:
             total = self._pending_bytes
             self._pending.clear()
             self._pending_bytes = 0
-            name = self._next_archive_name()
+            name = self._active_archive_name()
             cancelled = (self._shutdown.is_set if allow_cancel
                          else (lambda: False))
             outcome = self._archiver(
@@ -608,23 +470,31 @@ class LiveArchiveService:
             if outcome.ok:
                 target = outcome.target
                 written = int(outcome.bytes_written or 0)
-                entry = {
-                    "name": Path(target).name if target else name,
-                    "size": written,
-                    "files": len(batch),
-                    "state": "active",
-                }
-                self._archives.append(entry)
-                if len(self._archives) > 1:
-                    self._archives[-2]["state"] = "full"
+                entry = next((row for row in self._archives
+                              if row["name"] == name), None)
+                if entry is None:
+                    entry = {"name": name, "size": 0, "files": 0, "state": "active"}
+                    self._archives.append(entry)
+                entry["size"] = written
+                entry["files"] += len(batch)
+                entry["state"] = ("full"
+                                  if self.limit_bytes and written >= self.limit_bytes
+                                  else "active")
                 with self._lock:
                     self.stats.archived += len(batch)
-                    self.stats.bytes += written
-                    self.stats.rolls = max(0, len(self._archives) - 1)
+                    # The strip shows what the archives hold, not a running sum:
+                    # appending rewrites one archive, it does not add a second.
+                    self.stats.bytes = sum(row["size"] for row in self._archives)
+                    self.stats.rolls = sum(1 for row in self._archives
+                                           if row["state"] == "full")
+                if entry["state"] == "full":
+                    self._record(
+                        "rollover", batch[0], target=self._active_archive_name(),
+                        message=f"{name} reached {self.limit_bytes / 1_000_000:g} MB")
                 for source in batch:
                     size = int(self._handled.get(_key(source), (0, 0))[0])
                     self._record("archived", source, target=target, size=size,
-                                 message="Verified and committed.")
+                                 message="Verified and appended.")
                     if not self.keep_originals:
                         self._trash_source(source)
             else:
@@ -643,8 +513,13 @@ class LiveArchiveService:
         if self._pending and self._state != "error":
             self._flush(allow_cancel=False)
 
-    def _next_archive_name(self) -> str:
-        """The mock's rollover naming: Inbox.7z, Inbox1.7z, Inbox2.7z."""
+    def _active_archive_name(self) -> str:
+        """The archive that should receive the next batch.
+
+        With no limit the first archive grows forever. With a limit, an archive
+        that has reached it is skipped, which is the script's ``Inbox.zip`` →
+        ``Inbox1.zip`` rollover.
+        """
         fmt = str(self.settings.get("archive_format") or "zip").casefold()
         base = self.archive_name
         suffix = "." + fmt
@@ -653,7 +528,17 @@ class LiveArchiveService:
         counter = 0
         while counter < 100_000:
             name = f"{base}{'' if counter == 0 else counter}{suffix}"
-            if not os.path.lexists(self.destination / name):
+            path = self.destination / name
+            if os.path.lexists(path):
+                try:
+                    full = (not path.is_file()
+                            or (self.limit_bytes
+                                and path.stat().st_size >= self.limit_bytes))
+                except OSError:
+                    full = False
+                if not full:
+                    return name
+            else:
                 return name
             counter += 1
         return f"{base}_{os.getpid()}{suffix}"

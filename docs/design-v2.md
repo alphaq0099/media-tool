@@ -106,8 +106,9 @@ AppContext (one per process)
 - A **JobLane** is a per-session queue and runner. Starting work in one tab never waits on
   another. There is no global semaphore.
 - **Activity** is a projection over all lanes: running, queued, done, failed, services.
-  It never throttles anything; it reports. A tab badge sums its sessions; a dot marks a
-  busy session that is not the one on screen.
+  It never throttles anything; it reports. The strip itself is one row of active
+  session chips plus a run summary — idle engines stay in the tab bar, not in a list.
+  A tab badge sums its sessions; a dot marks a busy session that is not the one on screen.
 - Closing a tab with a running job offers *Keep running* (the whole tab, with its lanes, is
   parked and can be reopened from Activity) or *Cancel*.
 - Detaching moves a tab, with every session and lane it holds, into a new top-level window.
@@ -410,7 +411,7 @@ Rail 52       icon rail (new sessions, engines, settings)
 Session head 61
 Body          canvas (1fr) · inspector 312
 Run bar 54
-Activity 38 collapsed · up to 44vh expanded
+Activity 38 active chips + run summary
 ```
 
 Window minimum: 1024×700. At < 1180 px the inspector narrows to 278; the archive grid stacks.
@@ -557,7 +558,7 @@ window is untouched. Modules, all under `src/media_tool/sessions/`:
 | `workspace.py` | tab and session ids, titles, tab membership/order, window keys, detach/attach, persistence |
 | `lane.py` | `JobLane`: one condition-driven worker per busiest tab; jobs run in submission order |
 | `hub.py` | `ActivityHub` and immutable `Activity` snapshots for the strip and drawer |
-| `window.py` | `SessionWindow`, `SessionShell`, tab row, collapsed Activity strip, detach, close policy |
+| `window.py` | `SessionWindow`, `SessionShell`, tab row, one-row Activity strip, detach, close policy |
 | `ipc.py` | `SingleInstance` local socket; a second launch forwards paths and exits |
 
 Rules the code enforces:
@@ -567,6 +568,8 @@ Rules the code enforces:
 - Every lane opens its own `Store` connection in its worker thread, so SQLite never sees a
   connection cross threads.
 - The Activity strip is read-only. It paints from lane snapshots and never gates work.
+  It shows only the sessions that are working (plus the summary); there is no
+  expandable list of idle engines, which the tab bar already covers.
 - Closing a busy tab offers *Keep running* (default keeps the lane alive with the tab hidden;
   the Activity chip reopens it), *Cancel jobs*, or cancel the close.
 - Closing the main window is quitting: tabs are saved and return next launch. Closing one tab
@@ -849,7 +852,8 @@ independent watchers sharing one store.
 |---|---|
 | `engines/builtin/live_archive/events.py` | OS events only: `ReadDirectoryChangesW` on Windows, inotify on Linux |
 | `engines/builtin/live_archive/queue.py` | settle queue: a file is ready after its quiet window |
-| `engines/builtin/live_archive/service.py` | worker thread, batch staging, archive writing, rollover, journal, pause/stop |
+| `engines/builtin/live_archive/service.py` | worker thread, batch staging, archive appending, rollover, journal, pause/stop |
+| `engines/builtin/live_archive/append.py` | safe append to an existing ZIP/CBZ or 7z, with old-entry and new-entry verification |
 | `engines/builtin/live_archive/__init__.py` | `LiveArchiveEngine`: validate/start/stop, snapshot and journal retention |
 | `sessions/service.py` | `WatcherLane`: owns the service thread and posts state, stats and journal |
 | `screens/live_archive.py` | hero, stats, live feed, current archive, archives, inspector, run bar |
@@ -858,20 +862,27 @@ Rules the code enforces:
 
 - No polling. A stopped watcher has no thread and no timer; the lane starts a child only while
   watching and joins it on stop.
-- `limit_mb` is a rollover size, not a skip cap. Settled files are batched; one combined archive
-  is written per flush. Names roll as `Inbox.zip`, `Inbox1.zip`, `Inbox2.zip` (the format follows
-  `archive_format`), and `rollovers = archives - 1`.
+- `limit_mb` is a rollover size, not a skip cap. Settled files are appended to the active
+  archive as they arrive; when that archive reaches the limit, the next batch joins the next
+  name. Names roll as `Inbox.zip`, `Inbox1.zip`, `Inbox2.zip` (the format follows
+  `archive_format`), and `rollovers` counts the archives that reached the limit.
+- Appending is copy-on-write: the existing archive is copied to a `.part` file, extended,
+  verified and only then swapped in. ZIP keeps the old compressed entries byte-for-byte; 7z
+  and encrypted archives append through 7-Zip. A failed append leaves the previous archive
+  intact and clears its handled entries so a later event retries the file.
 - A file must stay quiet for `settle_seconds` before it is staged; a further write restarts the
   window. Folders are ignored.
 - Pause keeps the OS watcher and the settle queue alive but the worker waits: nothing is archived
   while paused, and resuming flushes the staged batch.
 - Stop drains the staged batch with cancellation disabled before joining, so a stop never loses a
   verified file.
-- Each batch is written through the Archives engine's temp-file → verify → commit path. A failed
-  batch clears its handled entries so a later event retries the file.
-- The journal records settled, archived, rollover and failed rows; the feed shows the last 100
-  and the Activity log sheet up to 500. A rollover row names the triggering file as `source` and
-  the filled archive in `message`.
+- Each batch is appended through the verify-then-swap path above. Stop drains the staged batch
+  with cancellation disabled before joining, so a stop never loses a verified file.
+- The journal records settled, archived, rollover and failed rows; the feed and the log sheet
+  show one row per file by hiding a settled row once that file has an archived or failed row.
+  A rollover row names the triggering file as `source` and the filled archive in `message`.
+- The watcher's `Archives` breadcrumb calls `open_in_tab(tab, "archives")`, reactivating the
+  Archives session that opened it — Mode select and draft intact — rather than leaving a dead end.
 - The password is only a `private_values` handle in the session; it is resolved to a 7z token
   while writing and forgotten in a `finally`.
 - Validation refuses the watched folder itself as the destination and an encrypted CBZ. A
@@ -889,9 +900,9 @@ the grid.
 
 ## 10. Testing
 
-- Existing pytest suite must stay green at every milestone. Last run: 1245 passed, 7 skipped
-  (31:16 on Windows). M5 added 19 watcher tests plus the Archives Mode door test on top of the
-  effective 1224 at M4 (20 new). The M4 run added 20 tests; the store-path bridge case and the
+- Existing pytest suite must stay green at every milestone. Last run: 1248 passed, 7 skipped
+  (33:29 on Windows). M5 added 22 watcher tests plus the Archives Mode door test on top of the
+  effective 1224 at M4. The M4 run added 20 tests; the store-path bridge case and the
   manager root case were added after collection and pass with the rest (effective 1224). M3
   closed at 1202 (including one timing assertion that passed on its own); M2 was 1128.
 - New: registry contract tests (manifest, discovery, duplicates, broken entries, hash pin) —
@@ -941,13 +952,14 @@ the grid.
   and Home and persist, a disabled engine stays hidden after restart, extra manifest folders are
   added and removed from the manager, the schema screen draws the manifest fields, stores only a
   password handle, and freezes `engine:<id>` specs).
-- New: M5 watcher tests — `tests/test_live_archive.py` (19: settle queue, write restarts the
+- New: M5 watcher tests — `tests/test_live_archive.py` (22: settle queue, write restarts the
   window, silent writes caught by the ready check, deleted files forgotten, folders skipped,
-  re-offering keeps the window, clear, one archive per batch, rollover naming, size-limit batch
-  split, pause keeps settling but stops archiving, stop drains, failed-batch retry, journal
-  contents, engine validation (a subfolder destination is allowed, the watched folder itself is
-  refused), screen/lane sync, the destination redirect to `Archives`, and password-token
-  persistence).
+  re-offering keeps the window, clear, batches appending to one archive, the limit rolling to
+  the next name, a batch crossing the limit without splitting, verified ZIP append, duplicate
+  names kept apart, 7z append, pause keeps settling but stops archiving, stop drains,
+  failed-batch retry, journal contents, engine validation (a subfolder destination is allowed,
+  the watched folder itself is refused), screen/lane sync, the watcher breadcrumb returning to
+  Archives, the destination redirect to `Archives`, and password-token persistence).
 - New: screenshot diff harness (`scripts/capture_design_lab.py`), run manually; the gate test
   runs automatically when the local prototype shots exist.
 - Manual: keyboard-only pass, 125/150/200 % DPI, light/dark, reduce motion.

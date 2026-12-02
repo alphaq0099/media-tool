@@ -78,6 +78,17 @@ QLabel#CrumbStrong {
     color: %(text)s;
     font-weight: 600;
 }
+QPushButton#CrumbLink {
+    color: %(text_3)s;
+    background: transparent;
+    border: none;
+    padding: 0;
+    text-align: left;
+}
+QPushButton#CrumbLink:hover,
+QPushButton#CrumbLink:focus {
+    color: %(accent)s;
+}
 
 /* ---------- chips ---------- */
 QFrame#Chip {

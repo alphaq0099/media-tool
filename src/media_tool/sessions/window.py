@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from PySide6.QtCore import QByteArray, QObject, Qt, QThread, Signal
-from PySide6.QtGui import QFontMetrics, QKeySequence, QShortcut
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 
 from ..design import icons
 from ..design.fonts import ensure_fonts, font
-from ..design.primitives import Button, Dot, IconButton, LiveChip, Mark, label
+from ..design.primitives import Button, IconButton, LiveChip, Mark, label
 from ..design.qss import build_qss
 from ..design.shell import Rail, Tab, TabStrip, TitleBar
 from ..design.tokens import SIZES, THEMES, Theme
@@ -367,18 +367,20 @@ class SessionView(QObject):
 
 
 class ActivityStrip(QFrame):
-    """Collapsed progress strip plus an expandable per-tab list."""
+    """The one-row progress strip: active sessions only, as in the prototype.
+
+    There is no expandable session list. Idle tabs are already visible in the
+    tab bar; the strip exists to show work in progress and to jump to the tab
+    that owns it.
+    """
 
     sessionActivated = Signal(str)
 
     def __init__(self, theme: Theme):
         super().__init__()
         self.theme = theme
-        self._expanded = False
         self._chips: list[LiveChip] = []
         self._chip_shape: tuple | None = None
-        self._body_shape: tuple | None = None
-        self._detail: dict[str, QLabel] = {}
         self.setObjectName("ActivityStrip")
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
@@ -390,25 +392,9 @@ class ActivityStrip(QFrame):
         row.setContentsMargins(14, 0, 14, 0)
         row.setSpacing(10)
 
-        self.toggle = QPushButton()
-        self.toggle.setObjectName("ActivityToggle")
-        self.toggle.setFixedHeight(28)
-        self.toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        toggle_row = QHBoxLayout(self.toggle)
-        toggle_row.setContentsMargins(8, 0, 8, 0)
-        toggle_row.setSpacing(7)
         title = label("ACTIVITY", size=11, weight=700, name="ActivityTitle",
                       color=theme.text_2, spacing=0.6)
-        title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        toggle_row.addWidget(title)
-        chevron = QLabel()
-        chevron.setFixedSize(14, 14)
-        chevron.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        toggle_row.addWidget(chevron)
-        metrics = QFontMetrics(title.font())
-        self.toggle.setFixedWidth(8 + metrics.horizontalAdvance("ACTIVITY") + 7 + 14 + 8)
-        self.toggle.clicked.connect(self.toggle_expanded)
-        row.addWidget(self.toggle)
+        row.addWidget(title)
 
         self.chips = QHBoxLayout()
         self.chips.setContentsMargins(0, 0, 0, 0)
@@ -420,20 +406,7 @@ class ActivityStrip(QFrame):
         row.addWidget(self.summary)
         column.addWidget(head)
 
-        self.body = QWidget()
-        self.body.setVisible(False)
-        self.body_rows = QVBoxLayout(self.body)
-        self.body_rows.setContentsMargins(14, 0, 14, 12)
-        self.body_rows.setSpacing(6)
-        column.addWidget(self.body)
-
     # -- data ----------------------------------------------------------
-    def toggle_expanded(self) -> None:
-        self._expanded = not self._expanded
-        self.body.setVisible(self._expanded)
-        self._body_shape = ()
-        self.update()
-
     def refresh(self, activity: Activity) -> None:
         self.summary.setText(activity.summary())
         visible = [entry for entry in activity.entries if entry.status.busy][:3]
@@ -454,34 +427,6 @@ class ActivityStrip(QFrame):
             else:
                 chip.set_progress(None)
                 chip.set_state(f"{entry.status.queued} waiting")
-        if self._expanded:
-            body_shape = tuple((entry.session_id, entry.label, entry.status.running,
-                                entry.status.running_title, entry.status.queued,
-                                entry.status.done, entry.status.live_state,
-                                entry.status.live_pending) for entry in activity.entries)
-            if body_shape != self._body_shape:
-                self._body_shape = body_shape
-                self._build_body(activity)
-            for entry in activity.entries:
-                detail = self._detail.get(entry.session_id)
-                if detail is not None:
-                    detail.setText(self._detail_text(entry))
-
-    def _detail_text(self, entry) -> str:
-        status = entry.status
-        if status.live_state in ("watching", "paused"):
-            if status.live_pending:
-                return f"{status.live_pending} settling"
-            return "watching" if status.live_state == "watching" else "paused"
-        if status.running:
-            return f"{round(status.progress * 100)}% · {status.running_title}"
-        if status.queued:
-            return f"{status.queued} waiting"
-        if status.failed and not status.busy:
-            return f"{status.failed} failed"
-        if status.done:
-            return f"{status.done} done"
-        return "idle"
 
     def _clear_layout(self, layout) -> None:
         while layout.count():
@@ -510,40 +455,9 @@ class ActivityStrip(QFrame):
             self.chips.addWidget(chip)
             self._chips.append(chip)
         if not entries:
-            self.chips.addWidget(label("Collapsed — tabs keep running", size=11.5,
+            self.chips.addWidget(label("No active jobs", size=11.5,
                                        color=self.theme.text_3))
         self.chips.addStretch(1)
-
-    def _build_body(self, activity: Activity) -> None:
-        self._clear_layout(self.body_rows)
-        self._detail = {}
-        if not activity.entries:
-            self.body_rows.addWidget(label("No sessions are open.", size=11.5,
-                                           color=self.theme.text_3))
-            return
-        for entry in activity.entries:
-            status = entry.status
-            colour = (self.theme.accent if status.running or status.live_state == "watching" else
-                      self.theme.warn if status.live_state == "paused" else
-                      self.theme.danger if status.failed and not status.busy else
-                      self.theme.ok if status.done and not status.busy else self.theme.text_3)
-            row = QFrame()
-            row.setObjectName("ActivitySessionRow")
-            line = QHBoxLayout(row)
-            line.setContentsMargins(10, 6, 10, 6)
-            line.setSpacing(10)
-            line.addWidget(Dot(colour), 0, Qt.AlignmentFlag.AlignVCenter)
-            button = QPushButton(entry.label)
-            button.setObjectName("ActivitySessionLink")
-            button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.clicked.connect(lambda _=False, sid=entry.session_id:
-                                   self.sessionActivated.emit(sid))
-            line.addWidget(button)
-            line.addStretch(1)
-            detail = label(self._detail_text(entry), size=11.5, color=self.theme.text_3)
-            self._detail[entry.session_id] = detail
-            line.addWidget(detail)
-            self.body_rows.addWidget(row)
 
 
 class TabPage(QWidget):
