@@ -216,6 +216,7 @@ class FoldersScreen(QWidget):
         inspector.reset_button.clicked.connect(self.reset)
 
         scope = inspector.add_group("Scope")
+        self.scope_group = scope
         initial_scope = str(self.settings.get("_scope", "all"))
         self.scope_select = SelectField(
             self.theme, "What to flatten", SCOPE_LABELS,
@@ -237,6 +238,7 @@ class FoldersScreen(QWidget):
             size=10.5, color=self.theme.text_3, wrap=True), gap=4)
 
         conflicts = inspector.add_group("Conflicts")
+        self.conflicts_group = conflicts
         self.collision = SelectField(
             self.theme, "If the destination exists", COLLISION_LABELS,
             index=COLLISIONS.index(str(self.settings.get("collision", "skip")))
@@ -249,6 +251,7 @@ class FoldersScreen(QWidget):
             size=10.5, color=self.theme.text_3, wrap=True))
 
         cleanup = inspector.add_group("Cleanup")
+        self.cleanup_group = cleanup
         self.remove_empty = SwitchRow(
             self.theme, "Remove empty parents",
             note="Any parent still holding entries is kept",
@@ -261,6 +264,7 @@ class FoldersScreen(QWidget):
             size=10.5, color=self.theme.text_3, wrap=True), gap=4)
 
         safety = inspector.add_group("Safety")
+        self.safety_group = safety
         contents = SwitchRow(
             self.theme, "Contents unchanged",
             note="Moves only; bytes stay",
@@ -358,6 +362,12 @@ class FoldersScreen(QWidget):
                 "check the folders to flatten.")
         else:
             self.scope_note.setText("Every immediate parent folder is flattened.")
+        self.scope_group.set_summary("Selected folders" if selected else "All parents")
+        self.conflicts_group.set_summary(
+            "Unique" if self._collision() == "unique" else "Skip")
+        self.cleanup_group.set_summary(
+            "Remove empty" if self.remove_empty.switch.isChecked() else "Keep empty")
+        self.safety_group.set_summary("Contents unchanged")
         self._update_actions()
 
     def _update_actions(self) -> None:

@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Sequence
 
-from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFontMetrics,
@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from . import icons
 from .fonts import font
+from .settings import Slot, anchored_scroll, slot_for_title
 from .primitives import (
     Button,
     CheckBox,
@@ -863,6 +864,12 @@ class GroupHeader(QWidget):
         row.setSpacing(6)
         row.addWidget(label(title, size=12, weight=600, name="GroupTitle", color=theme.text))
         row.addStretch(1)
+        # An elided label keeps a long summary (a destination path, a codec
+        # triple) from widening the inspector past its viewport.
+        self.summary_label = ElidedLabel(
+            "", theme, size=10.5, color=theme.text_3, name="GroupSummary")
+        self.summary_label.setVisible(False)
+        row.addWidget(self.summary_label)
         self._chevron = QLabel()
         self._chevron.setPixmap(icons.pixmap("chev", theme.text_3, 14))
         self._chevron.setFixedSize(14, 14)
@@ -875,6 +882,10 @@ class GroupHeader(QWidget):
             if collapsed
             else icons.pixmap("chev", self.theme.text_3, 14)
         )
+
+    def set_summary(self, text: str) -> None:
+        self.summary_label.setText(text)
+        self.summary_label.setVisible(bool(text))
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
@@ -900,9 +911,37 @@ class Group(QWidget):
         # hides it (an office note, an unused resize row) the gap goes too,
         # instead of leaving a hole between the visible rows.
         self._gaps: dict[QWidget, tuple[QSpacerItem, int]] = {}
+        self._summary = ""
+        self._forced = False
+        self._user_collapsed = False
         self.header.clicked.connect(self.toggle)
         if collapsed:
             self.set_collapsed(True)
+
+    def set_summary(self, text: str) -> None:
+        """Keep a short value in the header so a collapsed group still reads."""
+        self._summary = text
+        self.header.set_summary(text)
+
+    def set_available(self, available: bool, *, reason: str = "") -> None:
+        """Collapse the section to its header when nothing in it applies.
+
+        Expanding again restores the state the user last chose; a programmatic
+        sync must not reopen a section they closed on purpose.
+        """
+        if available:
+            if self._forced:
+                self._forced = False
+                self.set_collapsed(self._user_collapsed)
+            self.header.set_summary(self._summary)
+        else:
+            if not self._forced:
+                self._user_collapsed = self.header._collapsed
+                self._forced = True
+            self.set_collapsed(True)
+            self.header.set_summary(reason)
+        self.header.setProperty("unavailable", not available)
+        repolish(self.header)
 
     def toggle(self) -> None:
         self.set_collapsed(not self.header._collapsed)
@@ -980,9 +1019,11 @@ class Inspector(QFrame):
         # The prototype's inspector is overflow:auto. A long Video/Audio form
         # must never hide its Output group with no way to reach it.
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.scroll = scroll
 
         body = QWidget()
         body.setObjectName("InspectorBody")
+        self.body = body
         self.column = QVBoxLayout(body)
         self.column.setContentsMargins(16, 14, 16, 20)
         self.column.setSpacing(4)
@@ -1002,13 +1043,53 @@ class Inspector(QFrame):
         scroll.setWidget(body)
         outer.addWidget(scroll)
 
-    def add_group(self, title: str, *, collapsed: bool = False) -> Group:
+        # The run-note stays pinned under the scroll area: a long form scrolls
+        # past it, but the promise ("runs in this tab") is always visible.
+        self.footer = QWidget()
+        self.footer.setObjectName("InspectorFooter")
+        self._footer_layout = QVBoxLayout(self.footer)
+        self._footer_layout.setContentsMargins(16, 0, 16, 14)
+        self._footer_layout.setSpacing(0)
+        self.footer.setVisible(False)
+        outer.addWidget(self.footer)
+        self._slot_cursor = -1
+
+    def add_group(
+        self,
+        title: str,
+        *,
+        slot: Slot | str | None = None,
+        collapsed: bool = False,
+    ) -> Group:
+        if slot is None:
+            rank = slot_for_title(title)
+        elif isinstance(slot, str):
+            rank = Slot[slot.strip().upper().replace(" ", "_")]
+        else:
+            rank = Slot(slot)
+        if rank < self._slot_cursor:
+            previous = Slot(self._slot_cursor).name
+            raise ValueError(
+                f"{title!r} ({rank.name}) cannot follow a {previous} group; "
+                "keep Task, Source, Format, Options, Security, Output, After, "
+                "Advanced in that order")
+        self._slot_cursor = int(rank)
         group = Group(self.theme, title, collapsed=collapsed)
+        group.slot = rank
         self.column.addWidget(group)
         return group
 
+    def anchor_scroll(self, widget: QWidget | None):
+        """Hold ``widget`` at its on-screen offset across a programmatic rebuild."""
+        return anchored_scroll(self, widget)
+
     def finish(self, note_text: str) -> None:
-        self.column.addSpacing(8)
+        while self._footer_layout.count():
+            item = self._footer_layout.takeAt(0)
+            widget = item.widget() if item is not None else None
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
         note = QFrame()
         note.setObjectName("Note")
         note_row = QHBoxLayout(note)
@@ -1016,8 +1097,8 @@ class Inspector(QFrame):
         text = label(note_text, size=11, name="NoteText", color=self.theme.text_3, wrap=True)
         text.setTextFormat(Qt.TextFormat.RichText)
         note_row.addWidget(text)
-        self.column.addWidget(note)
-        self.column.addStretch(1)
+        self._footer_layout.addWidget(note)
+        self.footer.setVisible(True)
 
 
 # --------------------------------------------------------------------------- run bar

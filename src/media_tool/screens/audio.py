@@ -36,6 +36,7 @@ from ..design.primitives import (
     TextField,
     label,
 )
+from ..design.settings import FieldSlot, set_available
 from ..design.shell import DropZone, FileTable, Inspector, RunBar
 from ..design.tokens import SIZES
 from .base import (
@@ -295,6 +296,7 @@ class AudioScreen(QWidget):
         inspector.reset_button.clicked.connect(self.reset)
 
         task = inspector.add_group("Task")
+        self.task_group = task
         action = str(self.settings.get("audio_action", "convert"))
         self.action_select = SelectField(
             self.theme, "Action", ACTION_LABELS,
@@ -346,13 +348,15 @@ class AudioScreen(QWidget):
             self.theme, "VBR quality", QUALITY_LABELS,
             hint="lower = better", index=_nearest(QUALITY_VALUES, quality))
         self.quality.select.currentIndexChanged.connect(self._changed)
-        encoding.add(self.quality, gap=8)
         bitrate = _whole(str(self.settings.get("audio_bitrate", 192)), 192)
         self.bitrate = SelectField(
             self.theme, "Bitrate",
             tuple(f"{rate} kb/s" for rate in BITRATES), index=_nearest(BITRATES, bitrate))
         self.bitrate.select.currentIndexChanged.connect(self._changed)
-        encoding.add(self.bitrate)
+        # VBR quality and CBR bitrate are one choice, not two stacked rows.
+        self.rate_slot = FieldSlot()
+        self.rate_slot.hold(self.quality, self.bitrate)
+        encoding.add(self.rate_slot, gap=8)
         sample = _whole(str(self.settings.get("audio_sample_rate", 0)), 0)
         self.sample_rate = SelectField(
             self.theme, "Sample rate", SAMPLE_LABELS,
@@ -455,6 +459,7 @@ class AudioScreen(QWidget):
         tags.add(self.cover_browse, gap=2)
 
         output = inspector.add_group("Output")
+        self.output_group = output
         self.destination = TextField(
             self.theme, "Destination", value=str(self.settings.get("destination", "")),
             mono=True)
@@ -592,7 +597,35 @@ class AudioScreen(QWidget):
         if self._updating or not hasattr(self, "destination"):
             return
         self._sync_settings()
+        self._sync_summaries()
         self._update_summary()
+
+    def _sync_summaries(self) -> None:
+        if not hasattr(self, "task_group"):
+            return
+        action = self._action()
+        extension = self._format().upper()
+        label = ACTION_LABELS[ACTIONS.index(action)] if action in ACTIONS else "Convert"
+        self.task_group.set_summary(f"{extension} · {label}")
+
+        if not self.encoding_group.header.property("unavailable"):
+            if self._format() == "mp3" and self._rate_mode() == "quality":
+                self.encoding_group.set_summary(
+                    f"{extension} · {self.quality.select.currentText()}")
+            elif self._format() == "mp3":
+                self.encoding_group.set_summary(
+                    f"{extension} · {self.bitrate.select.currentText()}")
+            else:
+                self.encoding_group.set_summary(extension)
+        if not self.edit_group.header.property("unavailable"):
+            self.edit_group.set_summary(label)
+        if not self.levels_group.header.property("unavailable"):
+            self.levels_group.set_summary(
+                "Gain" if action == "volume" else "Loudness")
+        if not self.tags_group.header.property("unavailable"):
+            self.tags_group.set_summary(self.tag_mode.select.currentText())
+        destination = self.destination.edit.text().strip()
+        self.output_group.set_summary(destination or "Beside each source")
 
     # -- control coupling ------------------------------------------------
     def _set_mode_silently(self, index: int) -> None:
@@ -615,41 +648,53 @@ class AudioScreen(QWidget):
         finally:
             self._updating = previous
 
+    def _anchor(self, widget):
+        from contextlib import nullcontext
+
+        inspector = getattr(self, "inspector", None)
+        return inspector.anchor_scroll(widget) if inspector is not None else nullcontext()
+
     def _action_changed(self, *_args) -> None:
         if self._updating:
             return
-        self._sync_controls()
-        self._changed()
+        with self._anchor(self.action_select):
+            self._sync_controls()
+            self._changed()
 
     def _format_changed(self, *_args) -> None:
         if self._updating:
             return
-        self._sync_controls()
-        self._changed()
+        with self._anchor(self.format_select):
+            self._sync_controls()
+            self._changed()
 
     def _mode_changed(self, *_args) -> None:
         if self._updating:
             return
-        self._sync_controls()
-        self._changed()
+        with self._anchor(self.mode_select):
+            self._sync_controls()
+            self._changed()
 
     def _tracks_changed(self, *_args) -> None:
         if self._updating:
             return
-        self._sync_controls()
-        self._changed()
+        with self._anchor(self.tracks_select):
+            self._sync_controls()
+            self._changed()
 
     def _rate_changed(self, *_args) -> None:
         if self._updating:
             return
-        self._sync_controls()
-        self._changed()
+        with self._anchor(self.rate_mode):
+            self._sync_controls()
+            self._changed()
 
     def _tag_changed(self, *_args) -> None:
         if self._updating:
             return
-        self._sync_controls()
-        self._changed()
+        with self._anchor(self.tag_mode):
+            self._sync_controls()
+            self._changed()
 
     def _sync_controls(self) -> None:
         if not hasattr(self, "action_select"):
@@ -676,44 +721,65 @@ class AudioScreen(QWidget):
             self._set_mode_silently(MODES.index("encode"))
 
         mode_locked = action in ("volume", "normalize", "tags")
-        self.mode_select.setEnabled(not mode_locked)
+        set_available(
+            self.mode_select, not mode_locked,
+            "Fixed by this task" if mode_locked else "")
         copying = self._mode() == "copy"
 
-        self.track_list.setVisible(self._tracks_mode() == "custom")
+        set_available(
+            self.track_list, self._tracks_mode() == "custom", "Choose tracks only")
         self.join_note.setVisible(action == "join")
 
         mp3 = extension == "mp3"
         lossy = extension in LOSSY
         quality_mode = self._rate_mode() == "quality"
-        self.rate_mode.setVisible(not copying and mp3)
-        self.quality.setVisible(not copying and mp3 and quality_mode)
-        self.bitrate.setVisible(not copying and lossy and (not mp3 or not quality_mode))
-        self.sample_rate.setEnabled(not copying)
-        self.channels.setEnabled(not copying)
-        self.encoding_group.setVisible(not copying)
+        set_available(self.rate_mode, not copying and mp3, "MP3 only")
+        if not copying and mp3 and quality_mode:
+            self.rate_slot.reveal(self.quality)
+        elif not copying and lossy and (not mp3 or not quality_mode):
+            self.rate_slot.reveal(self.bitrate)
+        else:
+            self.rate_slot.reveal(None)
+        set_available(
+            self.quality, not copying and mp3 and quality_mode,
+            "VBR quality only" if not copying and mp3 else
+            ("Copy keeps the stream" if copying else "MP3 only"))
+        set_available(
+            self.bitrate, not copying and lossy and (not mp3 or not quality_mode),
+            "Bitrate only" if not copying and lossy else
+            ("Copy keeps the stream" if copying else "Lossy formats only"))
+        set_available(self.sample_rate, not copying, "Copy keeps the stream")
+        set_available(self.channels, not copying, "Copy keeps the stream")
+        self.encoding_group.set_available(not copying, reason="Copy keeps the stream")
         self.copy_note.setVisible(copying)
 
-        self.trim_start.setVisible(action == "trim")
-        self.trim_end.setVisible(action == "trim")
-        self.split_ranges.setVisible(action == "split")
+        set_available(self.trim_start, action == "trim", "Trim only")
+        set_available(self.trim_end, action == "trim", "Trim only")
+        set_available(self.split_ranges, action == "split", "Split only")
         show_fades = not copying and action in ("convert", "trim", "split", "join")
-        self.fade_in.setVisible(show_fades)
-        self.fade_out.setVisible(show_fades)
-        self.edit_group.setVisible(
-            action == "join" or (not copying and action in ("convert", "trim", "split")))
+        set_available(
+            self.fade_in, show_fades,
+            "Copy keeps the stream" if copying else "Not used by this task")
+        set_available(
+            self.fade_out, show_fades,
+            "Copy keeps the stream" if copying else "Not used by this task")
+        self.edit_group.set_available(
+            action == "join" or (not copying and action in ("convert", "trim", "split")),
+            reason="Copy keeps the stream" if copying else "Not used by this task")
 
-        self.levels_group.setVisible(action in ("volume", "normalize"))
-        self.gain.setVisible(action == "volume")
-        self.lufs.setVisible(action == "normalize")
-        self.true_peak.setVisible(action == "normalize")
+        self.levels_group.set_available(
+            action in ("volume", "normalize"), reason="Volume or Normalize only")
+        set_available(self.gain, action == "volume", "Volume only")
+        set_available(self.lufs, action == "normalize", "Normalize only")
+        set_available(self.true_peak, action == "normalize", "Normalize only")
 
-        self.tags_group.setVisible(action == "tags")
+        self.tags_group.set_available(action == "tags", reason="Tags task only")
         editing_tags = self._choice(self.tag_mode, TAG_MODES) == "edit"
         for field in self.tag_fields.values():
-            field.setVisible(editing_tags)
+            set_available(field, editing_tags, "Edit tags only")
         replacing = self._choice(self.cover_mode, COVER_MODES) == "replace"
-        self.cover_path.setVisible(replacing)
-        self.cover_browse.setVisible(replacing)
+        set_available(self.cover_path, replacing, "Replace cover only")
+        set_available(self.cover_browse, replacing, "Replace cover only")
 
         if hasattr(self, "mode_crumb"):
             self.mode_crumb.setText(ACTION_CRUMBS[ACTIONS.index(action)])
@@ -723,6 +789,7 @@ class AudioScreen(QWidget):
         if hasattr(self, "runbar"):
             self.runbar.primary.setText(
                 f"Start {ACTION_VERBS[ACTIONS.index(action)]}")
+        self._sync_summaries()
 
     # -- rows ------------------------------------------------------------
     def _refresh(self) -> None:

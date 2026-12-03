@@ -344,6 +344,35 @@ QLabel#GroupTitle {
     color: %(text)s;
     font-weight: 600;
 }
+QLabel#GroupSummary {
+    color: %(text_3)s;
+}
+QWidget#FieldSlot {
+    background: transparent;
+}
+QFrame#InspectorFooter {
+    background: %(surface)s;
+}
+QLabel#FieldLabel:disabled, QLabel#FieldHint:disabled,
+QLabel#SwitchTitle:disabled, QLabel#SwitchNote:disabled,
+QLabel#FieldSuffix:disabled {
+    color: %(text_3)s;
+}
+QLineEdit#Input:disabled, QPlainTextEdit#Input:disabled,
+QComboBox#Select:disabled {
+    color: %(text_3)s;
+    background: %(surface)s;
+    border: 1px solid %(border)s;
+}
+QSlider::groove:horizontal:disabled {
+    background: %(slider_track)s;
+}
+QSlider::sub-page:horizontal:disabled {
+    background: %(text_3)s;
+}
+QSlider::handle:horizontal:disabled {
+    background: %(text_3)s;
+}
 QLabel#FieldLabel {
     color: %(text_2)s;
 }

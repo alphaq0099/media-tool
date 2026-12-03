@@ -10,6 +10,8 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import pytest
+
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
@@ -18,8 +20,9 @@ from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 from test_foundation import app  # noqa: F401 - shared QApplication
 
 from media_tool.design.fonts import ensure_fonts
-from media_tool.design.primitives import RangeField, Select
-from media_tool.design.shell import Group, Tab, TabStrip
+from media_tool.design.primitives import RangeField, Select, SelectField, SwitchRow
+from media_tool.design.settings import FieldSlot, Slot, set_available
+from media_tool.design.shell import Group, Inspector, Tab, TabStrip
 from media_tool.design.tokens import DARK
 
 
@@ -169,3 +172,100 @@ def test_select_follows_the_row_under_the_pointer(app):  # noqa: F811
         assert select._delegate.hovered == -1
     finally:
         select.hidePopup()
+
+def test_field_slot_keeps_the_tallest_alternative_height(app):  # noqa: F811
+    """Swapping a 1-of-N control must not move the fields below it."""
+    ensure_fonts()
+    slot = FieldSlot()
+    short = SelectField(DARK, "Dimensions", ("Fit within", "Percent"))
+    tall = SwitchRow(DARK, "Dimensions", note="A longer explanation wraps here")
+    slot.hold(short, tall)
+    reserved = slot.height()
+    assert reserved >= tall.sizeHint().height()
+
+    slot.reveal(short)
+    assert short.isVisibleTo(slot) and not tall.isVisibleTo(slot)
+    assert slot.height() == reserved
+
+    slot.reveal(tall)
+    assert tall.isVisibleTo(slot) and not short.isVisibleTo(slot)
+    assert slot.height() == reserved
+
+
+def test_inspector_rejects_a_later_slot_before_an_earlier_one(app):  # noqa: F811
+    ensure_fonts()
+    inspector = Inspector(DARK)
+    inspector.add_group("Format")
+    inspector.add_group("Options")
+    with pytest.raises(ValueError, match="cannot follow"):
+        inspector.add_group("Task")
+    inspector.add_group("Security")
+    assert [group.slot for group in inspector.findChildren(Group)] == [
+        Slot.FORMAT, Slot.OPTIONS, Slot.SECURITY]
+
+
+def test_an_unavailable_section_collapses_to_its_header(app):  # noqa: F811
+    ensure_fonts()
+    group = Group(DARK, "Security")
+    group.set_summary("Off")
+    field = SwitchRow(DARK, "Encrypt archive")
+    group.add(field)
+
+    group.set_available(False, reason="CBZ readers cannot open encrypted pages")
+    assert group.header.height() == 29
+    assert group.body.isHidden()
+    assert group.header.summary_label.text() == "CBZ readers cannot open encrypted pages"
+
+    group.set_available(True)
+    assert not group.body.isHidden()
+    assert group.header.summary_label.text() == "Off"
+
+
+def test_a_disabled_field_stays_in_the_layout(app):  # noqa: F811
+    ensure_fonts()
+    group = Group(DARK, "Task")
+    enabled = SwitchRow(DARK, "Number pages")
+    disabled = SwitchRow(DARK, "Compress")
+    group.add(enabled)
+    group.add(disabled)
+    group.resize(280, 300)
+    group.show()
+    QTest.qWait(10)
+    before = group.body.height()
+
+    set_available(disabled, False, "CBZ only")
+    QTest.qWait(10)
+    assert disabled.isVisibleTo(group)
+    assert not disabled.isEnabled()
+    assert disabled.toolTip() == "CBZ only"
+    assert group.body.height() == before
+
+
+def test_anchor_scroll_keeps_the_trigger_at_the_same_viewport_offset(app):  # noqa: F811
+    """A programmatic collapse must not slide the control the user just used."""
+    ensure_fonts()
+    inspector = Inspector(DARK)
+    inspector.resize(278, 340)
+    groups = []
+    for index in range(14):
+        group = inspector.add_group("Options")
+        group.add(RangeField(DARK, f"Value {index}", value=50))
+        groups.append(group)
+    inspector.finish("Pinned note")
+    inspector.show()
+    QTest.qWait(30)
+
+    bar = inspector.scroll.verticalScrollBar()
+    assert bar.maximum() > 120
+    bar.setValue(120)
+    target = groups[9]
+
+    def offset() -> int:
+        return target.mapTo(inspector.body, QPoint(0, 0)).y() - bar.value()
+
+    before = offset()
+    with inspector.anchor_scroll(target):
+        groups[2].set_collapsed(True)
+        groups[3].set_collapsed(True)
+    assert abs(offset() - before) <= 2
+    inspector.close()

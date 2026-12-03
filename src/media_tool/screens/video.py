@@ -33,6 +33,7 @@ from ..design.primitives import (
     TextField,
     label,
 )
+from ..design.settings import FieldSlot, set_available
 from ..design.shell import DropZone, FileTable, Inspector, RunBar
 from ..design.tokens import SIZES
 from ..video_formats import HEVC_QUALITY, VP9_QUALITY
@@ -278,6 +279,7 @@ class VideoScreen(QWidget):
         inspector.reset_button.clicked.connect(self.reset)
 
         codec = inspector.add_group("Codec")
+        self.codec_group = codec
         action = str(self.settings.get("video_action", "convert"))
         self.action_seg = Segmented(
             self.theme, ACTION_LABELS,
@@ -310,7 +312,6 @@ class VideoScreen(QWidget):
             self.theme, "Quality (CRF)", hint="lower = better", minimum=16, maximum=30,
             value=_clamp(_whole(str(self.settings.get("video_crf", 23)), 23), 16, 30))
         self.quality_range.slider.valueChanged.connect(self._changed)
-        codec.add(self.quality_range, gap=8)
 
         crf = _whole(str(self.settings.get("video_crf", 23)), 23)
         nearest = min(range(len(QUALITY_CRFS)),
@@ -319,19 +320,30 @@ class VideoScreen(QWidget):
             self.theme, "Quality preset", quality_labels(selected_codec),
             hint=f"{CODEC_NAMES[selected_codec]} levels", index=nearest)
         self.quality_select.select.currentIndexChanged.connect(self._changed)
-        codec.add(self.quality_select, gap=8)
 
         self.target_size = TextField(
             self.theme, "Maximum size per file",
             value=f"{float(self.settings.get('video_target_size', 10) or 10):g}",
             mono=True)
         self.target_size.edit.textChanged.connect(self._changed)
-        codec.add(self.target_size, gap=6)
         self.target_unit = Segmented(
             self.theme, ("MB", "MiB"),
             index=1 if str(self.settings.get("video_target_unit", "MB")) == "MiB" else 0,
             on_change=lambda _index: self._changed())
-        codec.add(self.target_unit, gap=10)
+        target_row = QWidget()
+        target_column = QVBoxLayout(target_row)
+        target_column.setContentsMargins(0, 0, 0, 0)
+        target_column.setSpacing(6)
+        target_column.addWidget(self.target_size)
+        target_column.addWidget(self.target_unit)
+        self.target_row = target_row
+
+        # Quality offers three shapes for the same slot: a CRF slider, a
+        # codec-specific preset, or a target-size row. One fixed holder keeps
+        # Speed and Picture from moving when the mode changes.
+        self.quality_slot = FieldSlot()
+        self.quality_slot.hold(self.quality_range, self.quality_select, target_row)
+        codec.add(self.quality_slot, gap=8)
 
         preset = str(self.settings.get("video_preset", "veryfast"))
         self.speed = SelectField(
@@ -342,6 +354,7 @@ class VideoScreen(QWidget):
         codec.add(self.speed)
 
         picture = inspector.add_group("Picture")
+        self.picture_group = picture
         resize = str(self.settings.get("resize_mode", "none"))
         self.resize_mode = SelectField(
             self.theme, "Size", RESIZE_LABELS,
@@ -352,17 +365,24 @@ class VideoScreen(QWidget):
             self.theme, "Width", value=str(self.settings.get("resize_width", 1920)),
             mono=True, suffix="px")
         self.fit_width.edit.textChanged.connect(self._changed)
-        picture.add(self.fit_width)
         self.fit_height = TextField(
             self.theme, "Height", value=str(self.settings.get("resize_height", 1080)),
             mono=True, suffix="px")
         self.fit_height.edit.textChanged.connect(self._changed)
-        picture.add(self.fit_height)
+        fit_row = QWidget()
+        fit_column = QVBoxLayout(fit_row)
+        fit_column.setContentsMargins(0, 0, 0, 0)
+        fit_column.setSpacing(8)
+        fit_column.addWidget(self.fit_width)
+        fit_column.addWidget(self.fit_height)
+        self.fit_row = fit_row
         self.scale = TextField(
             self.theme, "Scale", value=str(self.settings.get("resize_percent", 50)),
             mono=True, suffix="%")
         self.scale.edit.textChanged.connect(self._changed)
-        picture.add(self.scale)
+        self.size_slot = FieldSlot()
+        self.size_slot.hold(fit_row, self.scale)
+        picture.add(self.size_slot)
         self.no_upscale = SwitchRow(
             self.theme, "Don’t enlarge", note="Keep videos smaller than the limit",
             checked=bool(self.settings.get("resize_no_upscale", True)))
@@ -375,6 +395,7 @@ class VideoScreen(QWidget):
         picture.add(self.aspect, gap=2)
 
         audio = inspector.add_group("Audio")
+        self.audio_group = audio
         audio_mode = str(self.settings.get("video_audio_mode", "single"))
         self.audio_mode = SelectField(
             self.theme, "Audio tracks", AUDIO_LABELS,
@@ -385,12 +406,13 @@ class VideoScreen(QWidget):
             self.theme, "Track number", value=str(self.settings.get("video_audio", 1)),
             mono=True)
         self.audio_track.edit.textChanged.connect(self._changed)
-        audio.add(self.audio_track)
         self.audio_tracks = TextField(
             self.theme, "Tracks, e.g. 2, 1",
             value=str(self.settings.get("video_audio_tracks", "")), mono=True)
         self.audio_tracks.edit.textChanged.connect(self._changed)
-        audio.add(self.audio_tracks)
+        self.track_slot = FieldSlot()
+        self.track_slot.hold(self.audio_track, self.audio_tracks)
+        audio.add(self.track_slot)
         bitrate = _whole(str(self.settings.get("video_audio_kbps", 128)), 128)
         bitrate_index = min(range(len(AUDIO_KBPS)),
                             key=lambda index: abs(AUDIO_KBPS[index] - bitrate))
@@ -414,6 +436,7 @@ class VideoScreen(QWidget):
         audio.add(self.subtitle_tracks, gap=2)
 
         output = inspector.add_group("Output")
+        self.output_group = output
         self.destination = TextField(
             self.theme, "Destination", value=str(self.settings.get("destination", "")),
             mono=True)
@@ -453,6 +476,7 @@ class VideoScreen(QWidget):
             checked=bool(self.settings.get("video_allow_omissions", False)))
         self.omissions.switch.toggled.connect(self._changed)
         advanced.add(self.omissions, gap=2)
+        advanced.set_summary("3 options")
 
         inspector.finish(
             f'<b style="color:{self.theme.text_2}">Runs in this tab.</b> '
@@ -559,9 +583,38 @@ class VideoScreen(QWidget):
         if self._updating or not hasattr(self, "destination"):
             return
         self._sync_settings()
+        self._sync_summaries()
         self._update_summary()
 
+    def _sync_summaries(self) -> None:
+        if not hasattr(self, "codec_group"):
+            return
+        remux = self._action() == "remux"
+        mode = "Remux" if remux else (
+            "Target size" if self._mode() == "target_size" else "Convert")
+        self.codec_group.set_summary(
+            f"{self._container().upper()} · {CODEC_NAMES[self._codec()]} · {mode}")
+        if remux:
+            picture = "Untouched"
+        else:
+            index = max(0, min(len(RESIZE_LABELS) - 1,
+                               self.resize_mode.select.currentIndex()))
+            picture = RESIZE_LABELS[index]
+        self.picture_group.set_summary(picture)
+        index = max(0, min(len(AUDIO_LABELS) - 1,
+                           self.audio_mode.select.currentIndex()))
+        self.audio_group.set_summary(AUDIO_LABELS[index])
+        destination = self.destination.edit.text().strip()
+        self.output_group.set_summary(destination or "Beside each source")
+
     # -- control coupling ------------------------------------------------
+    def _anchor(self, widget):
+        """Keep the control under the pointer in place across a relayout."""
+        from contextlib import nullcontext
+
+        inspector = getattr(self, "inspector", None)
+        return inspector.anchor_scroll(widget) if inspector is not None else nullcontext()
+
     def _set_codec_silently(self, index: int) -> None:
         previous = self._updating
         self._updating = True
@@ -581,14 +634,16 @@ class VideoScreen(QWidget):
     def _action_changed(self, *_args) -> None:
         if self._updating:
             return
-        self._sync_controls()
-        self._changed()
+        with self._anchor(self.action_seg):
+            self._sync_controls()
+            self._changed()
 
     def _container_changed(self, *_args) -> None:
         if self._updating:
             return
-        self._sync_controls()
-        self._changed()
+        with self._anchor(self.container_seg):
+            self._sync_controls()
+            self._changed()
 
     def _codec_changed(self, *_args) -> None:
         if self._updating:
@@ -599,32 +654,37 @@ class VideoScreen(QWidget):
                       key=lambda index: abs(QUALITY_CRFS[index] - current))
         self.quality_select.select.set_items(quality_labels(codec), index=nearest)
         self.quality_select.set_hint(f"{CODEC_NAMES[codec]} levels")
-        self._sync_controls()
-        self._changed()
+        with self._anchor(self.codec_seg):
+            self._sync_controls()
+            self._changed()
 
     def _mode_changed(self, *_args) -> None:
         if self._updating:
             return
-        self._sync_controls()
-        self._changed()
+        with self._anchor(self.mode_seg):
+            self._sync_controls()
+            self._changed()
 
     def _resize_changed(self, *_args) -> None:
         if self._updating:
             return
-        self._sync_resize()
-        self._changed()
+        with self._anchor(self.resize_mode):
+            self._sync_resize()
+            self._changed()
 
     def _audio_changed(self, *_args) -> None:
         if self._updating:
             return
-        self._sync_tracks()
-        self._changed()
+        with self._anchor(self.audio_mode):
+            self._sync_tracks()
+            self._changed()
 
     def _subtitle_changed(self, *_args) -> None:
         if self._updating:
             return
-        self._sync_tracks()
-        self._changed()
+        with self._anchor(self.subtitle_mode):
+            self._sync_tracks()
+            self._changed()
 
     def _sync_controls(self) -> None:
         if not hasattr(self, "container_seg"):
@@ -636,7 +696,7 @@ class VideoScreen(QWidget):
             button.setEnabled(index in allowed and not remux)
         if self.codec_seg.current() not in allowed:
             self._set_codec_silently(allowed[0])
-        self.codec_seg.setEnabled(not remux)
+        set_available(self.codec_seg, not remux, "Remux copies the source codec")
 
         codec = self._codec()
         labels = quality_labels(codec)
@@ -650,13 +710,31 @@ class VideoScreen(QWidget):
         mode = self._mode()
 
         target = mode == "target_size" and not remux
-        self.quality_range.setVisible(not remux and not target and codec == "h264")
-        self.quality_select.setVisible(not remux and not target and codec != "h264")
-        self.target_size.setVisible(target)
-        self.target_unit.setVisible(target)
-        self.speed.setEnabled(not remux)
-        self.mode_seg.setEnabled(not remux)
-        self.reuse.setEnabled(not remux and target)
+        if remux:
+            self.quality_slot.reveal(None)
+        elif target:
+            self.quality_slot.reveal(self.target_row)
+        elif codec == "h264":
+            self.quality_slot.reveal(self.quality_range)
+        else:
+            self.quality_slot.reveal(self.quality_select)
+        set_available(
+            self.quality_range,
+            not remux and not target and codec == "h264",
+            "H.264 renders CRF" if not remux and not target else
+            ("Target size only" if target else "No re-encode"))
+        set_available(
+            self.quality_select,
+            not remux and not target and codec != "h264",
+            f"{CODEC_NAMES[codec]} levels" if not remux and not target else
+            ("Target size only" if target else "No re-encode"))
+        set_available(
+            self.target_size, target, "Target size only")
+        set_available(
+            self.target_unit, target, "Target size only")
+        set_available(self.speed, not remux, "Remux does not re-encode")
+        set_available(self.mode_seg, not remux, "Remux does not re-encode")
+        set_available(self.reuse, not remux and target, "Target size only")
 
         self._sync_resize()
         self._sync_tracks()
@@ -675,6 +753,7 @@ class VideoScreen(QWidget):
                 self.runbar.primary.setText("Start compress")
             else:
                 self.runbar.primary.setText("Start encode")
+        self._sync_summaries()
 
     def _sync_resize(self) -> None:
         if not hasattr(self, "resize_mode"):
@@ -682,23 +761,42 @@ class VideoScreen(QWidget):
         remux = self._action() == "remux"
         mode = RESIZE_MODES[_clamp(self.resize_mode.select.currentIndex(), 0,
                                    len(RESIZE_MODES) - 1)]
-        self.resize_mode.setEnabled(not remux)
-        self.fit_width.setVisible(not remux and mode == "dimensions")
-        self.fit_height.setVisible(not remux and mode == "dimensions")
-        self.scale.setVisible(not remux and mode == "percent")
-        self.no_upscale.setEnabled(not remux and mode != "none")
-        self.aspect.setEnabled(not remux and mode == "dimensions")
+        if remux or mode == "none":
+            self.size_slot.reveal(None)
+        elif mode == "dimensions":
+            self.size_slot.reveal(self.fit_row)
+        else:
+            self.size_slot.reveal(self.scale)
+        set_available(self.resize_mode, not remux, "Remux keeps the source size")
+        set_available(
+            self.fit_width, not remux and mode == "dimensions", "Fit within only")
+        set_available(
+            self.fit_height, not remux and mode == "dimensions", "Fit within only")
+        set_available(
+            self.scale, not remux and mode == "percent", "Percent only")
+        set_available(
+            self.no_upscale, not remux and mode != "none",
+            "Nothing is being resized" if not remux else "Remux keeps the source size")
+        set_available(
+            self.aspect, not remux and mode == "dimensions", "Fit within only")
 
     def _sync_tracks(self) -> None:
         if not hasattr(self, "audio_mode"):
             return
         audio = AUDIO_MODES[_clamp(self.audio_mode.select.currentIndex(), 0,
                                    len(AUDIO_MODES) - 1)]
-        self.audio_track.setVisible(audio == "single")
-        self.audio_tracks.setVisible(audio == "custom")
+        if audio == "single":
+            self.track_slot.reveal(self.audio_track)
+        elif audio == "custom":
+            self.track_slot.reveal(self.audio_tracks)
+        else:
+            self.track_slot.reveal(None)
+        set_available(self.audio_track, audio == "single", "Single track only")
+        set_available(self.audio_tracks, audio == "custom", "Choose tracks only")
         subtitle = SUBTITLE_MODES[_clamp(self.subtitle_mode.select.currentIndex(), 0,
                                          len(SUBTITLE_MODES) - 1)]
-        self.subtitle_tracks.setVisible(subtitle == "custom")
+        set_available(
+            self.subtitle_tracks, subtitle == "custom", "Choose tracks only")
 
     # -- rows ------------------------------------------------------------
     def _refresh(self) -> None:

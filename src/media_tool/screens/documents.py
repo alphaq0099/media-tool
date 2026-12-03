@@ -46,6 +46,7 @@ from ..design.primitives import (
     TextField,
     label,
 )
+from ..design.settings import set_available
 from ..design.shell import DropZone, FileTable, Inspector, RunBar
 from ..design.tokens import SIZES
 from ..private_values import forget, remember
@@ -333,6 +334,7 @@ class DocumentsScreen(QWidget):
         inspector.reset_button.clicked.connect(self.reset)
 
         task = inspector.add_group("Task")
+        self.task_group = task
         action = str(self.settings.get("document_task", "merge"))
         self.action_select = SelectField(
             self.theme, "Action", TASK_LABELS,
@@ -431,6 +433,43 @@ class DocumentsScreen(QWidget):
             self.metadata_fields[key] = field
             metadata.add(field, gap=6)
 
+        optimize = inspector.add_group("Optimize")
+        self.optimize_group = optimize
+        compression = str(self.settings.get("document_compression", "lossless"))
+        self.compression = SelectField(
+            self.theme, "Compression", COMPRESSION_LABELS,
+            index=(COMPRESSIONS.index(compression)
+                   if compression in COMPRESSIONS else 0))
+        self.compression.select.currentIndexChanged.connect(self._compress_changed)
+        optimize.add(self.compression)
+        self.downsample = SwitchRow(
+            self.theme, "Downsample large images",
+            note="Optional quality trade-off; transparent images are preserved",
+            checked=bool(self.settings.get("document_downsample", False)))
+        self.downsample.switch.toggled.connect(self._compress_changed)
+        optimize.add(self.downsample, gap=8)
+        self.image_dpi = TextField(
+            self.theme, "Image limit",
+            value=f"{_whole(str(self.settings.get('document_image_dpi', 150)), 150):g}",
+            mono=True, suffix="DPI")
+        self.image_dpi.edit.textChanged.connect(self._changed)
+        optimize.add(self.image_dpi)
+
+        ocr = inspector.add_group("OCR")
+        self.ocr_group = ocr
+        self.language = TextField(
+            self.theme, "Languages",
+            value=str(self.settings.get("document_language", "eng")), mono=True)
+        self.language.edit.setPlaceholderText("eng or eng+hin")
+        self.language.edit.textChanged.connect(self._changed)
+        ocr.add(self.language)
+        ocr.add(label(
+            "Requires installed Tesseract and the selected language packs. "
+            "Searchable PDF keeps page images; TXT is text only.",
+            size=10.5, color=self.theme.text_3, wrap=True))
+
+        # Content options (Metadata, Optimize, OCR) come before Security, so
+        # Documents follows the same slot grammar as every other engine.
         security = inspector.add_group("Security")
         self.security_group = security
         self.input_password = TextField(
@@ -475,42 +514,8 @@ class DocumentsScreen(QWidget):
         self.password_note = label("", size=10.5, color=self.theme.warn, wrap=True)
         security.add(self.password_note, gap=2)
 
-        optimize = inspector.add_group("Optimize")
-        self.optimize_group = optimize
-        compression = str(self.settings.get("document_compression", "lossless"))
-        self.compression = SelectField(
-            self.theme, "Compression", COMPRESSION_LABELS,
-            index=(COMPRESSIONS.index(compression)
-                   if compression in COMPRESSIONS else 0))
-        self.compression.select.currentIndexChanged.connect(self._compress_changed)
-        optimize.add(self.compression)
-        self.downsample = SwitchRow(
-            self.theme, "Downsample large images",
-            note="Optional quality trade-off; transparent images are preserved",
-            checked=bool(self.settings.get("document_downsample", False)))
-        self.downsample.switch.toggled.connect(self._compress_changed)
-        optimize.add(self.downsample, gap=8)
-        self.image_dpi = TextField(
-            self.theme, "Image limit",
-            value=f"{_whole(str(self.settings.get('document_image_dpi', 150)), 150):g}",
-            mono=True, suffix="DPI")
-        self.image_dpi.edit.textChanged.connect(self._changed)
-        optimize.add(self.image_dpi)
-
-        ocr = inspector.add_group("OCR")
-        self.ocr_group = ocr
-        self.language = TextField(
-            self.theme, "Languages",
-            value=str(self.settings.get("document_language", "eng")), mono=True)
-        self.language.edit.setPlaceholderText("eng or eng+hin")
-        self.language.edit.textChanged.connect(self._changed)
-        ocr.add(self.language)
-        ocr.add(label(
-            "Requires installed Tesseract and the selected language packs. "
-            "Searchable PDF keeps page images; TXT is text only.",
-            size=10.5, color=self.theme.text_3, wrap=True))
-
         output = inspector.add_group("Output")
+        self.output_group = output
         self.destination = TextField(
             self.theme, "Destination", value=str(self.settings.get("destination", "")),
             mono=True)
@@ -643,7 +648,42 @@ class DocumentsScreen(QWidget):
         if self._updating or not hasattr(self, "destination"):
             return
         self._sync_settings()
+        self._sync_summaries()
         self._update_summary()
+
+    def _sync_summaries(self) -> None:
+        if not hasattr(self, "task_group"):
+            return
+        task = self._action()
+        extension = self._format().upper()
+        self.task_group.set_summary(
+            f"{extension} · {TASK_LABELS[TASK_INDEX[task]]}")
+        if not self.pages_group.header.property("unavailable"):
+            if task in ("merge", "extract", "reorder", "remove", "optimize",
+                        "metadata", "protect"):
+                pages = "All pages"
+            elif task == "split":
+                split = self._choice(self.split_mode, SPLIT_MODES)
+                pages = "All pages" if split == "pages" else "By range"
+            else:
+                pages = "Task-specific"
+            self.pages_group.set_summary(pages)
+        if not self.metadata_group.header.property("unavailable"):
+            self.metadata_group.set_summary("Keep fields")
+        if not self.optimize_group.header.property("unavailable"):
+            compression = self._choice(self.compression, COMPRESSIONS)
+            self.optimize_group.set_summary(
+                "JPEG images" if compression == "jpeg" else "Lossless")
+        if not self.ocr_group.header.property("unavailable"):
+            self.ocr_group.set_summary(
+                self.language.edit.text().strip() or "eng")
+        if not self.security_group.header.property("unavailable"):
+            protection = self._choice(self.protection, PROTECTIONS)
+            self.security_group.set_summary(
+                {"keep": "Input only", "set": "Set password",
+                 "remove": "Remove password"}[protection])
+        destination = self.destination.edit.text().strip()
+        self.output_group.set_summary(destination or "Beside each source")
 
     # -- secrets ---------------------------------------------------------
     def _secret_field(self, kind: str) -> TextField:
@@ -713,11 +753,18 @@ class DocumentsScreen(QWidget):
         finally:
             combo.blockSignals(blocked)
 
+    def _anchor(self, widget):
+        from contextlib import nullcontext
+
+        inspector = getattr(self, "inspector", None)
+        return inspector.anchor_scroll(widget) if inspector is not None else nullcontext()
+
     def _action_changed(self, *_args) -> None:
         if self._updating:
             return
-        self._sync_controls()
-        self._changed()
+        with self._anchor(self.action_select):
+            self._sync_controls()
+            self._changed()
         # Support changes with the task (a merge needs PDFs; images-to-PDF
         # needs images), so the rows and the ready/attention counts follow.
         self._refresh()
@@ -725,38 +772,44 @@ class DocumentsScreen(QWidget):
     def _format_changed(self, *_args) -> None:
         if self._updating:
             return
-        self._sync_controls()
-        self._changed()
+        with self._anchor(self.format_select):
+            self._sync_controls()
+            self._changed()
 
     def _split_changed(self, *_args) -> None:
         if self._updating:
             return
-        self._sync_controls()
-        self._changed()
+        with self._anchor(self.split_mode):
+            self._sync_controls()
+            self._changed()
 
     def _metadata_changed(self, *_args) -> None:
         if self._updating:
             return
-        self._sync_controls()
-        self._changed()
+        with self._anchor(self.metadata_mode):
+            self._sync_controls()
+            self._changed()
 
     def _protection_changed(self, *_args) -> None:
         if self._updating:
             return
-        self._sync_controls()
-        self._changed()
+        with self._anchor(self.protection):
+            self._sync_controls()
+            self._changed()
 
     def _confirm_changed(self, *_args) -> None:
         if self._updating:
             return
-        self._sync_controls()
-        self._changed()
+        with self._anchor(self.confirm):
+            self._sync_controls()
+            self._changed()
 
     def _compress_changed(self, *_args) -> None:
         if self._updating:
             return
-        self._sync_controls()
-        self._changed()
+        with self._anchor(self.compression):
+            self._sync_controls()
+            self._changed()
 
     def _sync_controls(self) -> None:
         if not hasattr(self, "action_select"):
@@ -783,38 +836,58 @@ class DocumentsScreen(QWidget):
             "paper": task == "images_pdf",
             "margin": task == "images_pdf",
         }
+        reasons = {
+            "pages": "Not used by this task",
+            "split_mode": "Split only",
+            "ranges": "Split by ranges only",
+            "rotation": "Rotate only",
+            "dpi": "Render, images to PDF or OCR only",
+            "quality": "JPEG output only",
+            "paper": "Images to PDF only",
+            "margin": "Images to PDF only",
+        }
         for name, visible in page_visible.items():
-            getattr(self, name).setVisible(visible)
-        self.pages_group.setVisible(any(page_visible.values()))
+            set_available(getattr(self, name), visible, reasons[name])
+        # Pages collapses to its header only when the task reads none of it
+        # (Office keeps the document as-is). Otherwise the header stays.
+        self.pages_group.set_available(
+            any(page_visible.values()), reason="Not used by this task")
 
         metadata_visible = task in ("metadata", "optimize", "protect")
-        self.metadata_group.setVisible(metadata_visible)
+        self.metadata_group.set_available(
+            metadata_visible, reason="Metadata, Optimize or Protect only")
         editing = self._choice(self.metadata_mode, METADATA_MODES) == "edit"
         for field in self.metadata_fields.values():
-            field.setVisible(editing)
+            set_available(field, editing, "Edit fields only")
 
-        self.security_group.setVisible(task not in ("images_pdf", "office"))
+        self.security_group.set_available(
+            task not in ("images_pdf", "office"),
+            reason="Images to PDF or Office keeps the input as-is")
         protecting = self._choice(self.protection, PROTECTIONS)
-        self.protection.setVisible(task == "protect")
+        set_available(self.protection, task == "protect", "Protect only")
         setting_password = task == "protect" and protecting == "set"
         showing = self.show_password.switch.isChecked()
-        self.output_password.setVisible(setting_password)
-        self.show_password.setVisible(setting_password)
-        self.confirm.setVisible(setting_password and not showing)
+        set_available(self.output_password, setting_password, "Set protection first")
+        set_available(self.show_password, setting_password, "Set protection first")
+        set_available(
+            self.confirm, setting_password and not showing,
+            "Set protection first")
         problem = self._password_problem()
         self.password_note.setText(problem)
         self.password_note.setVisible(bool(problem))
 
-        self.optimize_group.setVisible(task == "optimize")
-        self.image_dpi.setVisible(downsample)
+        self.optimize_group.set_available(
+            task == "optimize", reason="Optimize only")
+        set_available(self.image_dpi, downsample, "Downsampling only")
 
-        self.ocr_group.setVisible(task == "ocr")
+        self.ocr_group.set_available(task == "ocr", reason="OCR only")
         self.office_note.setVisible(task == "office")
 
         self.mode_crumb.setText(TASK_CRUMBS[TASK_INDEX[task]])
         self.mode_chip.set_values(
             f"{EXT_LABELS[extension]} · {TASK_CRUMBS[TASK_INDEX[task]]}")
         self.runbar.primary.setText(f"Start {TASK_VERBS[TASK_INDEX[task]]}")
+        self._sync_summaries()
 
     # -- rows ------------------------------------------------------------
     def _refresh(self) -> None:

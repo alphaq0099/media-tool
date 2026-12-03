@@ -43,6 +43,7 @@ from ..design.primitives import (
     icon_label,
     label,
 )
+from ..design.settings import set_available
 from ..design.shell import Inspector, RunBar
 from ..design.tokens import SIZES
 from ..private_values import forget, remember, resolve
@@ -467,7 +468,11 @@ class LiveArchiveScreen(QWidget):
         inspector = Inspector(self.theme)
         inspector.reset_button.clicked.connect(self.reset)
 
-        source = inspector.add_group("Watch folder")
+        # Same seven headers as the batch Archive screen, in the same order.
+        # Live only changes the bodies and what is available; the skeleton
+        # never moves.
+        source = inspector.add_group("Source")
+        self.source_group = source
         self.watch_field = TextField(
             self.theme, "Watch folder", value=str(self.settings.get("watch_folder", "")),
             mono=True)
@@ -476,23 +481,13 @@ class LiveArchiveScreen(QWidget):
         source.add(self.watch_field)
         browse_watch = Button(self.theme, "Choose folder…", variant="ghost", small=True)
         browse_watch.clicked.connect(self.browse_watch)
-        source.add(browse_watch, gap=2)
-
-        self.destination_field = TextField(
-            self.theme, "Destination", value=str(self.settings.get("destination", "")),
-            mono=True)
-        self.destination_field.edit.setPlaceholderText("Where archives are written")
-        self.destination_field.edit.editingFinished.connect(self._destination_changed)
-        source.add(self.destination_field)
-        browse_destination = Button(self.theme, "Choose folder…", variant="ghost",
-                                    small=True)
-        browse_destination.clicked.connect(self.browse_destination)
-        source.add(browse_destination, gap=2)
+        source.add(browse_watch)
         source.add(label(
             "A subfolder of the watched folder is fine; the folder itself is not.",
-            size=10.5, color=self.theme.text_3, wrap=True), gap=2)
+            size=10.5, color=self.theme.text_3, wrap=True))
 
         archive = inspector.add_group("Archive")
+        self.archive_group = archive
         self.mode_select = SelectField(
             self.theme, "Mode", LIVE_MODE_LABELS, index=0)
         self.mode_select.select.currentIndexChanged.connect(self._mode_changed)
@@ -511,12 +506,21 @@ class LiveArchiveScreen(QWidget):
         self.format_select.select.currentIndexChanged.connect(self._format_changed)
         archive.add(self.format_select)
 
+        contents = inspector.add_group("Contents")
+        self.contents_group = contents
+        contents.add(label(
+            "Only settled files that arrive while watching are added.",
+            size=10.5, color=self.theme.text_3, wrap=True))
+        contents.set_available(False, reason="Only settled files are added")
+
+        compression = inspector.add_group("Compression")
+        self.compression_group = compression
         level = int(self.settings.get("archive_level", 0) or 0)
         self.level_select = SelectField(
-            self.theme, "Compression", LEVEL_LABELS,
+            self.theme, "Level", LEVEL_LABELS,
             index=LEVELS.index(level) if level in LEVELS else 0)
         self.level_select.select.currentIndexChanged.connect(self._level_changed)
-        archive.add(self.level_select)
+        compression.add(self.level_select)
 
         self.limit_field = TextField(
             self.theme, "Rollover size",
@@ -524,20 +528,21 @@ class LiveArchiveScreen(QWidget):
             suffix="MB")
         self.limit_field.edit.setPlaceholderText("0")
         self.limit_field.edit.editingFinished.connect(self._limit_changed)
-        archive.add(self.limit_field)
-        archive.add(label(
-            "At this size the next batch starts Inbox1, Inbox2, and so on. "
-            "0 keeps one archive per settled batch.",
-            size=10.5, color=self.theme.text_3, wrap=True))
+        compression.add(self.limit_field)
 
         settle = int(float(self.settings.get("settle_seconds", 2) or 2))
         self.settle_field = RangeField(
             self.theme, "Settle window", hint="quiet time", minimum=1, maximum=60,
             value=max(1, min(60, settle)), suffix="s")
         self.settle_field.slider.valueChanged.connect(self._settle_changed)
-        archive.add(self.settle_field)
+        compression.add(self.settle_field)
+        compression.add(label(
+            "At this size the next batch starts Inbox1, Inbox2, and so on. "
+            "0 keeps one archive per settled batch.",
+            size=10.5, color=self.theme.text_3, wrap=True))
 
         security = inspector.add_group("Security")
+        self.security_group = security
         self.password_field = TextField(self.theme, "Password", value="", mono=True)
         self.password_field.edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.password_field.edit.setPlaceholderText(
@@ -545,9 +550,44 @@ class LiveArchiveScreen(QWidget):
         self.password_field.edit.editingFinished.connect(self._store_password)
         security.add(self.password_field)
         self.password_note = label("", size=10.5, color=self.theme.warn, wrap=True)
-        security.add(self.password_note, gap=2)
+        security.add(self.password_note)
+
+        self.encrypt_names = SwitchRow(
+            self.theme, "Encrypt file names",
+            note="Batch archives only", checked=False)
+        set_available(self.encrypt_names, False, "Batch archives only")
+        security.add(self.encrypt_names)
+        self.encrypt = SwitchRow(
+            self.theme, "Encrypt archive",
+            note="Batch archives only", checked=False)
+        set_available(self.encrypt, False, "Batch archives only")
+        security.add(self.encrypt, gap=2)
+
+        output = inspector.add_group("Output")
+        self.output_group = output
+        self.destination_field = TextField(
+            self.theme, "Destination", value=str(self.settings.get("destination", "")),
+            mono=True)
+        self.destination_field.edit.setPlaceholderText("Where archives are written")
+        self.destination_field.edit.editingFinished.connect(self._destination_changed)
+        output.add(self.destination_field)
+        browse_destination = Button(self.theme, "Choose folder…", variant="ghost",
+                                    small=True)
+        browse_destination.clicked.connect(self.browse_destination)
+        output.add(browse_destination)
+        keep_originals = SwitchRow(
+            self.theme, "Keep originals",
+            note="Set under After archiving", checked=True)
+        set_available(keep_originals, False, "Set under After archiving")
+        output.add(keep_originals)
+        unique = SwitchRow(
+            self.theme, "Unique name on conflict",
+            note="Watcher appends instead", checked=True)
+        set_available(unique, False, "Watcher appends instead")
+        output.add(unique, gap=2)
 
         keep = inspector.add_group("After archiving")
+        self.after_group = keep
         self.keep_switch = SwitchRow(
             self.theme, "Keep originals",
             note="Archiving never modifies or deletes a source",
@@ -910,6 +950,7 @@ class LiveArchiveScreen(QWidget):
             "kept after verify" if self.settings.get("keep_originals", True)
             else "moved to Trash after verify")
 
+        self._sync_inspector_summaries()
         self._sync_archives(snapshot.get("archives") or [])
         self._sync_feed(self.view.watcher_recent(MAX_FEED))
         self._sync_summary()
@@ -918,6 +959,26 @@ class LiveArchiveScreen(QWidget):
             self.password_note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         else:
             self.password_note.setText(self._password_problem())
+
+    def _sync_inspector_summaries(self) -> None:
+        if not hasattr(self, "source_group"):
+            return
+        watch = Path(str(self.settings.get("watch_folder", "") or ""))
+        destination = Path(str(self.settings.get("destination", "") or ""))
+        fmt = str(self.settings.get("archive_format") or "zip").upper()
+        level = int(self.settings.get("archive_level", 0) or 0)
+        level_label = LEVEL_LABELS[LEVELS.index(level)] if level in LEVELS else LEVEL_LABELS[0]
+        limit = self._number_text(self.settings.get("limit_mb", 0))
+        self.source_group.set_summary(watch.name or "Not set")
+        self.archive_group.set_summary(f"{fmt} · Live")
+        self.compression_group.set_summary(
+            f"{level_label.split(' (')[0]} · {limit} MB")
+        self.security_group.set_summary(
+            "Session password" if self._password_token else "Not set")
+        self.output_group.set_summary(destination.name or "Archives subfolder")
+        self.after_group.set_summary(
+            "Keep originals" if self.settings.get("keep_originals", True)
+            else "Move to Trash")
 
     def _sync_summary(self) -> None:
         if not hasattr(self, "runbar"):

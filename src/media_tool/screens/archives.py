@@ -38,6 +38,7 @@ from ..design.primitives import (
     TextField,
     label,
 )
+from ..design.settings import set_available
 from ..design.shell import DropZone, FileTable, Inspector, RunBar
 from ..design.tokens import SIZES
 from ..private_values import forget, remember, resolve
@@ -238,7 +239,24 @@ class ArchivesScreen(QWidget):
         inspector = Inspector(self.theme)
         inspector.reset_button.clicked.connect(self.reset)
 
+        # The Archive family shares one skeleton: Source, Archive, Contents,
+        # Compression, Security, Output, After archiving. Live Archive mounts
+        # the same seven headers; only the bodies and availability differ.
+        source = inspector.add_group("Source")
+        self.source_group = source
+        self.source_value = label(
+            "", size=12.5, weight=600, color=self.theme.text, name="FieldValue")
+        source.add(self.source_value)
+        add_files = Button(
+            self.theme, "Add files or folders…", variant="ghost", small=True)
+        add_files.clicked.connect(self.add_files)
+        source.add(add_files)
+        source.add(label(
+            "Inputs are chosen in the canvas; this row keeps the slot stable.",
+            size=10.5, color=self.theme.text_3, wrap=True))
+
         archive = inspector.add_group("Archive")
+        self.archive_group = archive
         mode = str(self.settings.get("archive_mode", "combined"))
         self.mode_select = SelectField(
             self.theme, "Mode", MODE_LABELS,
@@ -260,13 +278,6 @@ class ArchivesScreen(QWidget):
         self.format_select.select.currentIndexChanged.connect(self._format_changed)
         archive.add(self.format_select)
 
-        self.number_pages = SwitchRow(
-            self.theme, "Number pages (0001, 0002…)",
-            note="CBZ readers show pages in filename order",
-            checked=bool(self.settings.get("archive_number_pages", True)))
-        self.number_pages.switch.toggled.connect(self._changed)
-        archive.add(self.number_pages)
-
         self.dependency_note = label(
             "7-Zip is required for 7z and encrypted ZIP files. Install 7-Zip, "
             "or choose an unencrypted ZIP/CBZ.",
@@ -274,6 +285,7 @@ class ArchivesScreen(QWidget):
         archive.add(self.dependency_note, gap=2)
 
         contents = inspector.add_group("Contents")
+        self.contents_group = contents
         self.hidden = SwitchRow(
             self.theme, "Include hidden files",
             checked=bool(self.settings.get("archive_hidden", True)))
@@ -299,12 +311,20 @@ class ArchivesScreen(QWidget):
         self.exclusions.edit.setPlaceholderText("*.tmp; cache; build/*")
         self.exclusions.edit.textChanged.connect(self._changed)
         contents.add(self.exclusions)
+
+        self.number_pages = SwitchRow(
+            self.theme, "Number pages (0001, 0002…)",
+            note="CBZ readers show pages in filename order",
+            checked=bool(self.settings.get("archive_number_pages", True)))
+        self.number_pages.switch.toggled.connect(self._changed)
+        contents.add(self.number_pages)
         contents.add(label(
             "Separate patterns with semicolons. They match names or relative "
             "paths at any depth and are case-insensitive.",
             size=10.5, color=self.theme.text_3, wrap=True))
 
         compression = inspector.add_group("Compression")
+        self.compression_group = compression
         level = self.settings.get("archive_level", 6)
         index = LEVELS.index(level) if level in LEVELS else LEVELS.index(6)
         self.level = SelectField(self.theme, "Level", LEVEL_LABELS, index=index)
@@ -315,7 +335,7 @@ class ArchivesScreen(QWidget):
             "needs no extra processing.",
             size=10.5, color=self.theme.text_3, wrap=True))
 
-        security = inspector.add_group("Encryption")
+        security = inspector.add_group("Security")
         self.security_group = security
         self.encrypt = SwitchRow(
             self.theme, "Encrypt archive",
@@ -352,6 +372,7 @@ class ArchivesScreen(QWidget):
         security.add(self.password_note, gap=2)
 
         output = inspector.add_group("Output")
+        self.output_group = output
         self.destination = TextField(
             self.theme, "Destination", value=str(self.settings.get("destination", "")),
             mono=True)
@@ -373,6 +394,13 @@ class ArchivesScreen(QWidget):
             checked=str(self.settings.get("collision", "unique")) == "unique")
         self.unique.switch.toggled.connect(self._changed)
         output.add(self.unique, gap=2)
+
+        after = inspector.add_group("After archiving", collapsed=True)
+        self.after_group = after
+        after.set_summary("Never modifies a source")
+        after.add(label(
+            "Archiving never modifies or deletes a source.",
+            size=10.5, color=self.theme.text_3, wrap=True))
 
         inspector.finish(
             f'<b style="color:{self.theme.text_2}">Runs in this tab.</b> '
@@ -553,8 +581,9 @@ class ArchivesScreen(QWidget):
         if self._mode() == "live":
             self._open_live_archive()
             return
-        self._sync_controls()
-        self._changed()
+        with self.inspector.anchor_scroll(self.mode_select):
+            self._sync_controls()
+            self._changed()
 
     def _open_live_archive(self) -> None:
         """Open the watcher in this tab; "live" is a door, not a saved mode.
@@ -578,16 +607,18 @@ class ArchivesScreen(QWidget):
     def _format_changed(self, *_args) -> None:
         if self._updating:
             return
-        self._sync_controls()
-        self._changed()
+        with self.inspector.anchor_scroll(self.format_select):
+            self._sync_controls()
+            self._changed()
         # CBZ accepts only image pages, so the ready/attention counts follow.
         self._refresh()
 
     def _encrypt_changed(self, *_args) -> None:
         if self._updating:
             return
-        self._sync_controls()
-        self._changed()
+        with self.inspector.anchor_scroll(self.encrypt):
+            self._sync_controls()
+            self._changed()
 
     def _seven_missing(self) -> bool:
         key = (self._format(), self._encrypting())
@@ -607,15 +638,32 @@ class ArchivesScreen(QWidget):
         encrypting = self._encrypting()
         showing = self.show_password.switch.isChecked()
 
-        self.name.setVisible(mode == "combined")
-        self.number_pages.setVisible(cbz)
-        self.empty.setVisible(not cbz)
-        self.security_group.setVisible(not cbz)
-        self.encrypt.setVisible(not cbz)
-        self.password.setVisible(encrypting)
-        self.confirm.setVisible(encrypting and not showing)
-        self.show_password.setVisible(encrypting)
-        self.encrypt_names.setVisible(encrypting and fmt == "7z")
+        # Option A: nothing leaves the panel on a mode change. Fields that do
+        # not apply are disabled in place; a section with no applicable field
+        # collapses to its header and keeps its position.
+        set_available(
+            self.name, mode == "combined",
+            "One combined archive only")
+        set_available(self.number_pages, cbz, "CBZ only")
+        set_available(self.empty, not cbz, "CBZ has no folder entries")
+        set_available(
+            self.encrypt, not cbz,
+            "CBZ readers cannot open encrypted pages")
+        needs_encryption = "Enable encryption"
+        set_available(self.password, encrypting and not cbz, needs_encryption)
+        set_available(
+            self.confirm, encrypting and not cbz and not showing,
+            needs_encryption)
+        set_available(
+            self.show_password, encrypting and not cbz, needs_encryption)
+        set_available(
+            self.encrypt_names, encrypting and fmt == "7z",
+            "7z only" if encrypting else needs_encryption)
+        set_available(
+            self.keep_originals, False,
+            "Archiving never modifies or deletes a source")
+        self.security_group.set_available(
+            not cbz, reason="CBZ readers cannot open encrypted pages")
 
         problem = self._password_problem()
         self.password_note.setText(problem)
@@ -624,6 +672,20 @@ class ArchivesScreen(QWidget):
         external = fmt == "7z" or encrypting
         missing = external and self._seven_missing()
         self.dependency_note.setVisible(missing)
+
+        level_index = _clamp(self.level.select.currentIndex(), 0, len(LEVEL_SHORT) - 1)
+        mode_short = MODE_CRUMBS[MODES.index(mode)] if mode in MODES else "One archive"
+        self.archive_group.set_summary(f"{FORMAT_SHORT[fmt]} · {mode_short}")
+        self.contents_group.set_summary(
+            "CBZ page order" if cbz else "Hidden included")
+        self.compression_group.set_summary(LEVEL_SHORT[level_index].title())
+        self.security_group.set_summary(
+            "Unavailable" if cbz else
+            ("On" if encrypting else "Off"))
+        destination = self.destination.edit.text().strip()
+        self.output_group.set_summary(
+            os.path.basename(destination) if destination else "Beside inputs")
+        self.source_group.set_summary(self.source_value.text())
 
         self.mode_crumb.setText(f"{FORMAT_SHORT[fmt]} · {MODE_CRUMBS[MODES.index(mode)]}")
         self.mode_chip.set_values(f"{FORMAT_SHORT[fmt]} · {MODE_CRUMBS[MODES.index(mode)]}")
@@ -683,6 +745,14 @@ class ArchivesScreen(QWidget):
             bytes_text = readable_size(total)
         self.files_chip.set_values(f"{len(paths)} inputs", bytes_text)
         self.selected_chip.set_values(num=str(len(self._selected)))
+        files = max(0, len(paths) - folders)
+        parts = []
+        if files:
+            parts.append(f"{files} file" + ("" if files == 1 else "s"))
+        if folders:
+            parts.append(f"{folders} folder" + ("" if folders == 1 else "s"))
+        self.source_value.setText(" · ".join(parts) or "No inputs")
+        self.source_group.set_summary(self.source_value.text())
         self.ready_label.setText(str(ready))
         if not paths:
             self.attention_label.setText("add files or folders to begin")

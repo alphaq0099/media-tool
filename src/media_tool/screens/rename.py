@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..design.primitives import Button, Chip, IconButton, SelectField, SwitchRow, TextField, label
+from ..design.settings import set_available
 from ..design.shell import DropZone, FileTable, Inspector, RunBar
 from ..design.tokens import SIZES
 from .base import PlanTask, ordered_selection, readable_size, without_ui_keys
@@ -239,6 +240,7 @@ class RenameScreen(QWidget):
         inspector.reset_button.clicked.connect(self.reset)
 
         naming = inspector.add_group("Naming")
+        self.naming_group = naming
         style = str(self.settings.get("rename_style", "sequence"))
         self.style_select = SelectField(
             self.theme, "Style", STYLE_LABELS,
@@ -288,6 +290,7 @@ class RenameScreen(QWidget):
         naming.add(self.example_label, gap=2)
 
         conflicts = inspector.add_group("Conflicts")
+        self.conflicts_group = conflicts
         self.collision = SelectField(
             self.theme, "If the new name exists", COLLISION_LABELS,
             index=COLLISIONS.index(str(self.settings.get("collision", "unique")))
@@ -300,6 +303,7 @@ class RenameScreen(QWidget):
             size=10.5, color=self.theme.text_3, wrap=True))
 
         safety = inspector.add_group("Safety")
+        self.safety_group = safety
         self.contents = SwitchRow(
             self.theme, "Contents unchanged",
             note="Only the filename changes",
@@ -390,8 +394,9 @@ class RenameScreen(QWidget):
     def _style_changed(self, *_args) -> None:
         if self._updating:
             return
-        self._sync_controls()
-        self._changed()
+        with self.inspector.anchor_scroll(self.style_select):
+            self._sync_controls()
+            self._changed()
 
     def _sync_controls(self) -> None:
         if not hasattr(self, "style_select"):
@@ -399,13 +404,19 @@ class RenameScreen(QWidget):
         style = self._style()
         sequence = style == "sequence"
         clean = style == "clean"
-        self.prefix.setVisible(style != "clean")
-        self.start_at.setVisible(sequence)
-        self.padding.setVisible(sequence)
-        self.separator.setVisible(clean)
+        # Option A: every naming field stays mounted. Only the one the style
+        # does not read is disabled, so the group below never jumps.
+        set_available(self.prefix, not clean, "Clean separators keeps the stem")
+        set_available(self.start_at, sequence, "Sequential names only")
+        set_available(self.padding, sequence, "Sequential names only")
+        set_available(self.separator, clean, "Clean separators only")
 
         self.style_crumb.setText(STYLE_SHORT[STYLES.index(style)])
         self.style_chip.set_values(STYLE_SHORT[STYLES.index(style)])
+        self.naming_group.set_summary(STYLE_SHORT[STYLES.index(style)])
+        self.conflicts_group.set_summary(
+            "Unique name" if self._collision() == "unique" else "Skip")
+        self.safety_group.set_summary("Names only")
         self._update_example()
 
     def _update_example(self) -> None:

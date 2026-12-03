@@ -32,6 +32,7 @@ from ..design.primitives import (
     TextField,
     label,
 )
+from ..design.settings import FieldSlot, set_available
 from ..design.shell import DropZone, FileTable, Inspector, RunBar
 from ..design.tokens import SIZES
 from .base import (
@@ -226,6 +227,7 @@ class ImagesScreen(QWidget):
         inspector.reset_button.clicked.connect(self.reset)
 
         fmt = inspector.add_group("Format")
+        self.format_group = fmt
         self.format_seg = Segmented(
             self.theme, EXTENSION_LABELS,
             index=EXTENSIONS.index(str(self.settings.get("extension", "webp"))),
@@ -238,6 +240,7 @@ class ImagesScreen(QWidget):
         fmt.add(self.quality)
 
         resize = inspector.add_group("Resize")
+        self.resize_group = resize
         mode = str(self.settings.get("resize_mode", "none"))
         self.mode = SelectField(
             self.theme, "Size", MODE_LABELS,
@@ -249,12 +252,16 @@ class ImagesScreen(QWidget):
             self.theme, "Fit within",
             value=str(self.settings.get("resize_width", 2560)), mono=True, suffix="px")
         self.fit.edit.textChanged.connect(self._changed)
-        resize.add(self.fit)
         self.scale = TextField(
             self.theme, "Scale", value=str(self.settings.get("resize_percent", 50)),
             mono=True, suffix="%")
         self.scale.edit.textChanged.connect(self._changed)
-        resize.add(self.scale)
+        # Fit within and Scale are the same 1-of-N control. One fixed slot
+        # reserves the tallest shape, so choosing Percent does not move the
+        # switches below it.
+        self.size_slot = FieldSlot()
+        self.size_slot.hold(self.fit, self.scale)
+        resize.add(self.size_slot)
         self.no_upscale = SwitchRow(
             self.theme, "Don’t enlarge", note="Keep originals smaller than the limit",
             checked=bool(self.settings.get("resize_no_upscale", True)))
@@ -267,6 +274,7 @@ class ImagesScreen(QWidget):
         resize.add(self.aspect, gap=2)
 
         metadata = inspector.add_group("Metadata")
+        self.metadata_group = metadata
         keep = str(self.settings.get("metadata", "preserve")) == "preserve"
         self.keep_exif = SwitchRow(
             self.theme, "Keep EXIF and DPI",
@@ -280,6 +288,7 @@ class ImagesScreen(QWidget):
         metadata.add(self.keep_profile, gap=2)
 
         output = inspector.add_group("Output")
+        self.output_group = output
         self.destination = TextField(
             self.theme, "Destination", value=str(self.settings.get("destination", "")),
             mono=True)
@@ -302,12 +311,14 @@ class ImagesScreen(QWidget):
         output.add(self.unique, gap=2)
 
         advanced = inspector.add_group("Advanced", collapsed=True)
+        self.advanced_group = advanced
         self.background = TextField(
             self.theme, "JPEG background", value=str(self.settings.get("alpha_background",
                                                                     "#ffffff")),
             mono=True)
         self.background.edit.textChanged.connect(self._changed)
         advanced.add(self.background, gap=2)
+        advanced.set_summary("1 option")
 
         inspector.finish(
             f'<b style="color:{self.theme.text_2}">Runs in this tab.</b> '
@@ -369,22 +380,50 @@ class ImagesScreen(QWidget):
         if not hasattr(self, "destination"):
             return
         self._sync_settings()
+        self._sync_summaries()
         self._update_summary()
 
+    def _sync_summaries(self) -> None:
+        if not hasattr(self, "format_group"):
+            return
+        index = max(0, self.format_seg.current())
+        self.format_group.set_summary(
+            f"{EXTENSION_LABELS[index]} · {self.quality.slider.value()}")
+        mode = MODES[max(0, min(2, self.mode.select.currentIndex()))]
+        self.resize_group.set_summary(
+            {"none": "Keep original", "dimensions": "Fit within",
+             "percent": "Percent"}[mode])
+        keeping = self.keep_exif.switch.isChecked()
+        self.metadata_group.set_summary("Preserve" if keeping else "Strip")
+        destination = self.destination.edit.text().strip()
+        self.output_group.set_summary(
+            destination or "Beside each source")
+
     def _metadata_changed(self, _value: bool) -> None:
-        if not self.keep_exif.switch.isChecked():
+        # Keep EXIF is the parent switch; the colour-profile row stays mounted
+        # but disables when there is no EXIF block to preserve.
+        keeping = self.keep_exif.switch.isChecked()
+        if not keeping:
             self.keep_profile.switch.setChecked(False)
-            self.keep_profile.setEnabled(False)
-        else:
-            self.keep_profile.setEnabled(True)
+        set_available(self.keep_profile, keeping, "Keep EXIF first")
         self._changed()
 
     def _mode_changed(self, *_args) -> None:
         mode = MODES[max(0, min(2, self.mode.select.currentIndex()))]
-        self.fit.setEnabled(mode == "dimensions")
-        self.scale.setEnabled(mode == "percent")
-        self.no_upscale.setEnabled(mode != "none")
-        self.aspect.setEnabled(mode == "dimensions")
+        from contextlib import nullcontext
+        inspector = getattr(self, "inspector", None)
+        context = (inspector.anchor_scroll(self.mode)
+                   if inspector is not None else nullcontext())
+        with context:
+            self.size_slot.reveal(
+                self.fit if mode == "dimensions" else
+                self.scale if mode == "percent" else None)
+            set_available(self.fit, mode == "dimensions", "Fit within only")
+            set_available(self.scale, mode == "percent", "Percent only")
+            set_available(
+                self.no_upscale, mode != "none", "Nothing is being resized")
+            set_available(
+                self.aspect, mode == "dimensions", "Fit within only")
         self._changed()
 
     # -- rows ------------------------------------------------------------

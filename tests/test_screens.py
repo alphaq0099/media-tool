@@ -639,63 +639,71 @@ def test_audio_task_reveals_only_the_fields_it_uses(opened_audio):
     screen.action_select.select.setCurrentIndex(ACTIONS.index("trim"))
     assert view.state.settings["audio_action"] == "trim"
     assert screen.edit_group.isVisibleTo(screen)
-    assert screen.trim_start.isVisibleTo(screen)
-    assert not screen.split_ranges.isVisibleTo(screen)
-    assert screen.fade_in.isVisibleTo(screen)
-    assert not screen.levels_group.isVisibleTo(screen)
+    assert not screen.edit_group.header._collapsed
+    assert screen.trim_start.isEnabled()
+    # Option A: a field the task does not read stays mounted but disabled.
+    assert not screen.split_ranges.isEnabled()
+    assert not screen.split_ranges.isHidden()
+    assert screen.fade_in.isEnabled()
+    assert screen.levels_group.header._collapsed
     assert screen.runbar.primary.text() == "Start trim"
 
     screen.action_select.select.setCurrentIndex(ACTIONS.index("split"))
-    assert screen.split_ranges.isVisibleTo(screen)
-    assert not screen.trim_start.isVisibleTo(screen)
+    assert screen.split_ranges.isEnabled()
+    assert not screen.trim_start.isEnabled()
     assert screen.runbar.primary.text() == "Start split"
 
     screen.action_select.select.setCurrentIndex(ACTIONS.index("join"))
     assert view.state.settings["audio_tracks_mode"] == "single"
     assert screen.join_note.isVisibleTo(screen)
-    assert not screen.track_list.isVisibleTo(screen)
+    assert not screen.track_list.isEnabled()
+    assert screen.track_list.toolTip() == "Choose tracks only"
 
     screen.action_select.select.setCurrentIndex(ACTIONS.index("tags"))
     assert view.state.settings["audio_mode"] == "copy"
     assert screen.mode_select.isEnabled() is False
     assert screen.tags_group.isVisibleTo(screen)
-    assert not screen.edit_group.isVisibleTo(screen)
-    assert not screen.fade_in.isVisibleTo(screen)
+    assert screen.edit_group.header._collapsed
+    assert not screen.fade_in.isEnabled()
     assert screen.runbar.primary.text() == "Start tagging"
 
     screen.action_select.select.setCurrentIndex(ACTIONS.index("volume"))
     assert view.state.settings["audio_mode"] == "encode"
-    assert screen.gain.isVisibleTo(screen)
-    assert not screen.lufs.isVisibleTo(screen)
-    assert not screen.edit_group.isVisibleTo(screen)
-    assert not screen.tags_group.isVisibleTo(screen)
+    assert screen.gain.isEnabled()
+    assert not screen.lufs.isEnabled()
+    assert screen.edit_group.header._collapsed
+    assert screen.tags_group.header._collapsed
 
     screen.action_select.select.setCurrentIndex(ACTIONS.index("normalize"))
-    assert screen.lufs.isVisibleTo(screen)
-    assert screen.true_peak.isVisibleTo(screen)
-    assert not screen.gain.isVisibleTo(screen)
+    assert screen.lufs.isEnabled()
+    assert screen.true_peak.isEnabled()
+    assert not screen.gain.isEnabled()
     assert screen.runbar.primary.text() == "Start normalize"
 
 
 def test_audio_format_drives_the_rate_controls(opened_audio):
     _shell, view, screen = opened_audio
-    assert screen.rate_mode.isVisibleTo(screen)
-    assert screen.quality.isVisibleTo(screen)
-    assert not screen.bitrate.isVisibleTo(screen)
+    assert screen.rate_mode.isEnabled()
+    assert screen.rate_slot.current() is screen.quality
+    assert screen.quality.isEnabled()
+    assert screen.bitrate.isHidden()
 
     screen.rate_mode.set_index(1)  # Bitrate
     assert view.state.settings["audio_rate_mode"] == "bitrate"
-    assert screen.bitrate.isVisibleTo(screen)
-    assert not screen.quality.isVisibleTo(screen)
+    assert screen.rate_slot.current() is screen.bitrate
+    assert screen.bitrate.isEnabled()
+    assert screen.quality.isHidden()
 
     screen.format_select.select.setCurrentIndex(FORMATS.index("flac"))
     assert view.state.settings["extension"] == "flac"
-    assert not screen.rate_mode.isVisibleTo(screen)
-    assert not screen.quality.isVisibleTo(screen)
-    assert not screen.bitrate.isVisibleTo(screen)
+    assert not screen.rate_mode.isEnabled()
+    assert screen.rate_slot.current() is None
+    assert screen.quality.isHidden()
+    assert screen.bitrate.isHidden()
 
     screen.format_select.select.setCurrentIndex(FORMATS.index("m4a"))
-    assert screen.bitrate.isVisibleTo(screen)
+    assert screen.rate_slot.current() is screen.bitrate
+    assert screen.bitrate.isEnabled()
     screen.sample_rate.select.setCurrentIndex(SAMPLE_RATES.index(48000))
     assert view.state.settings["audio_sample_rate"] == 48000
     assert "48 kHz" in screen.runbar._summary_labels[2][0].text()
@@ -717,9 +725,9 @@ def test_audio_copy_keeps_the_encode_draft_but_plans_a_copy(opened_audio):
     assert engine["audio_fade_in"] == 0
     assert screen.sample_rate.isEnabled() is False
     assert screen.channels.isEnabled() is False
-    assert not screen.encoding_group.isVisibleTo(screen)
+    assert screen.encoding_group.header._collapsed
     assert screen.copy_note.isVisibleTo(screen)
-    assert not screen.fade_in.isVisibleTo(screen)
+    assert not screen.fade_in.isEnabled()
     assert "stream copy" in screen.runbar._summary_labels[2][0].text()
 
     screen.mode_select.select.setCurrentIndex(MODES.index("encode"))
@@ -728,9 +736,9 @@ def test_audio_copy_keeps_the_encode_draft_but_plans_a_copy(opened_audio):
     assert engine["audio_channels"] == "stereo"
     assert engine["audio_fade_in"] == 1.5
     assert screen.sample_rate.isEnabled() is True
-    assert screen.encoding_group.isVisibleTo(screen)
+    assert not screen.encoding_group.header._collapsed
     assert not screen.copy_note.isVisibleTo(screen)
-    assert screen.fade_in.isVisibleTo(screen)
+    assert screen.fade_in.isEnabled()
 
 
 def test_audio_edit_copy_is_limited_to_mp3_and_m4a(opened_audio):
@@ -765,8 +773,8 @@ def test_audio_task_and_tag_drafts_survive_a_theme_switch(opened_audio):
     assert rebuilt.tag_mode.select.currentIndex() == TAG_MODES.index("edit")
     assert rebuilt.tag_fields["artist"].edit.text() == "Ada"
     assert rebuilt.cover_mode.select.currentIndex() == COVER_MODES.index("remove")
-    assert not rebuilt.fade_in.isVisibleTo(rebuilt)
-    assert not rebuilt.edit_group.isVisibleTo(rebuilt)
+    assert not rebuilt.fade_in.isEnabled()
+    assert rebuilt.edit_group.header._collapsed
 
 
 def test_audio_selection_and_removal_are_view_state_only(opened_audio):
@@ -852,25 +860,25 @@ def test_documents_task_reveals_only_the_fields_it_uses(opened_documents):
     assert view.state.settings["document_task"] == "render"
     assert view.state.settings["extension"] == "png"
     assert screen.format_select.select.currentText() == "PNG"
-    assert screen.pages.isVisibleTo(screen)
-    assert screen.dpi.isVisibleTo(screen)
-    assert screen.quality.isVisibleTo(screen)
-    assert not screen.paper.isVisibleTo(screen)
-    assert not screen.metadata_group.isVisibleTo(screen)
-    assert screen.security_group.isVisibleTo(screen)
+    assert screen.pages.isEnabled()
+    assert screen.dpi.isEnabled()
+    assert screen.quality.isEnabled()
+    assert not screen.paper.isEnabled()
+    assert screen.metadata_group.header._collapsed
+    assert not screen.security_group.header._collapsed
     assert screen.runbar.primary.text() == "Start render"
 
     screen.action_select.select.setCurrentIndex(DOCUMENT_TASKS.index("office"))
     assert screen.office_note.isVisibleTo(screen)
-    assert not screen.pages_group.isVisibleTo(screen)
-    assert not screen.security_group.isVisibleTo(screen)
+    assert screen.pages_group.header._collapsed
+    assert screen.security_group.header._collapsed
     assert screen.ready_label.text() == "1"  # the DOCX only
 
     screen.action_select.select.setCurrentIndex(DOCUMENT_TASKS.index("images_pdf"))
-    assert screen.paper.isVisibleTo(screen)
-    assert screen.margin.isVisibleTo(screen)
-    assert not screen.pages.isVisibleTo(screen)  # every image becomes one page
-    assert not screen.security_group.isVisibleTo(screen)
+    assert screen.paper.isEnabled()
+    assert screen.margin.isEnabled()
+    assert not screen.pages.isEnabled()  # every image becomes one page
+    assert screen.security_group.header._collapsed
     assert screen.ready_label.text() == "1"  # the PNG only
 
 
@@ -878,27 +886,27 @@ def test_documents_split_ranges_and_protection_coupling(opened_documents):
     _shell, view, screen = opened_documents
 
     screen.action_select.select.setCurrentIndex(DOCUMENT_TASKS.index("split"))
-    assert screen.split_mode.isVisibleTo(screen)
-    assert screen.pages.isVisibleTo(screen)
-    assert not screen.ranges.isVisibleTo(screen)
+    assert screen.split_mode.isEnabled()
+    assert screen.pages.isEnabled()
+    assert not screen.ranges.isEnabled()
 
     screen.split_mode.select.setCurrentIndex(SPLIT_MODES.index("ranges"))
-    assert not screen.pages.isVisibleTo(screen)
-    assert screen.ranges.isVisibleTo(screen)
+    assert not screen.pages.isEnabled()
+    assert screen.ranges.isEnabled()
 
     screen.action_select.select.setCurrentIndex(DOCUMENT_TASKS.index("protect"))
     assert screen.metadata_group.isVisibleTo(screen)
-    assert screen.protection.isVisibleTo(screen)
-    assert not screen.output_password.isVisibleTo(screen)
+    assert screen.protection.isEnabled()
+    assert not screen.output_password.isEnabled()
     screen.protection.select.setCurrentIndex(PROTECTIONS.index("set"))
-    assert screen.output_password.isVisibleTo(screen)
-    assert screen.confirm.isVisibleTo(screen)
+    assert screen.output_password.isEnabled()
+    assert screen.confirm.isEnabled()
     assert screen.password_note.isVisibleTo(screen)
     assert screen.password_note.text() == "Enter a new PDF password."
 
     screen.show_password.switch.setChecked(True)
     screen._show_password(True)
-    assert not screen.confirm.isVisibleTo(screen)
+    assert not screen.confirm.isEnabled()
     assert (screen.output_password.edit.echoMode()
             == screen.output_password.edit.EchoMode.Normal)
 
@@ -1083,22 +1091,111 @@ def test_archives_format_and_mode_coupling(opened_archives):
 
     screen.mode_select.select.setCurrentIndex(ARCHIVE_MODES.index("separate"))
     assert view.state.settings["archive_mode"] == "separate"
-    assert not screen.name.isVisibleTo(screen)
+    # Option A keeps the field mounted and disables it in place: the slot does
+    # not move, so switching modes never reshuffles the panel.
+    assert screen.name.isVisibleTo(screen)
+    assert not screen.name.isEnabled()
+    assert screen.name.toolTip() == "One combined archive only"
     assert "One per input" in screen.mode_crumb.text()
 
     screen.format_select.select.setCurrentIndex(ARCHIVE_FORMATS.index("cbz"))
     assert view.state.settings["archive_format"] == "cbz"
     assert screen.number_pages.isVisibleTo(screen)
-    assert not screen.security_group.isVisibleTo(screen)
-    assert not screen.empty.isVisibleTo(screen)
+    assert screen.number_pages.isEnabled()
+    assert screen.security_group.isVisibleTo(screen)
+    assert screen.security_group.header._collapsed
+    assert screen.empty.isVisibleTo(screen) and not screen.empty.isEnabled()
     assert screen._engine_settings()["archive_encrypt"] is False
     assert screen.ready_label.text() == "1"  # only the folder can hold pages
     assert "2 need attention" in screen.attention_label.text()
 
     screen.format_select.select.setCurrentIndex(ARCHIVE_FORMATS.index("7z"))
+    assert not screen.security_group.header._collapsed
     assert screen.security_group.isVisibleTo(screen)
-    assert not screen.number_pages.isVisibleTo(screen)
-    assert screen.empty.isVisibleTo(screen)
+    assert screen.number_pages.isVisibleTo(screen)
+    assert not screen.number_pages.isEnabled()
+    assert screen.empty.isVisibleTo(screen) and screen.empty.isEnabled()
+
+
+def test_every_engine_keeps_a_summary_on_every_group(
+        opened, opened_video, opened_audio, opened_documents, opened_archives,
+        opened_folders, opened_rename):
+    from PySide6.QtWidgets import QLabel
+
+    from media_tool.design.shell import Group
+
+    screens = [item[2] for item in (
+        opened, opened_video, opened_audio, opened_documents, opened_archives,
+        opened_folders, opened_rename)]
+    for screen in screens:
+        groups = [screen.inspector.column.itemAt(index).widget()
+                  for index in range(screen.inspector.column.count())]
+        groups = [group for group in groups if isinstance(group, Group)]
+        assert groups
+        for group in groups:
+            title = group.header.findChild(QLabel, "GroupTitle").text()
+            assert group.header.summary_label.text().strip(), (screen, title)
+
+
+def test_archive_family_shares_the_same_seven_headers(opened_archives):
+    from PySide6.QtWidgets import QLabel
+
+    from media_tool.design.shell import Group
+
+    shell, view, screen = opened_archives
+    tab = view.state.tab
+    screen.mode_select.select.setCurrentIndex(ARCHIVE_MODES.index("live"))
+    watcher = next(item for item in shell.views.values()
+                   if item.state.tab == tab
+                   and item.state.engine_id == "live_archive")
+    watcher_screen = watcher.pane.screen
+
+    def titles(controls):
+        groups = [controls.inspector.column.itemAt(index).widget()
+                  for index in range(controls.inspector.column.count())]
+        return [group.header.findChild(QLabel, "GroupTitle").text()
+                for group in groups if isinstance(group, Group)]
+
+    expected = ["Source", "Archive", "Contents", "Compression", "Security",
+                "Output", "After archiving"]
+    assert titles(screen) == expected
+    assert titles(watcher_screen) == expected
+
+
+def test_archive_mode_changes_never_unmount_a_field(opened_archives):
+    _shell, _view, screen = opened_archives
+    fields = [screen.name, screen.number_pages, screen.empty, screen.encrypt,
+              screen.password, screen.confirm, screen.show_password,
+              screen.encrypt_names]
+    for mode in ("combined", "separate"):
+        screen.mode_select.select.setCurrentIndex(ARCHIVE_MODES.index(mode))
+        for fmt in ARCHIVE_FORMATS:
+            screen.format_select.select.setCurrentIndex(ARCHIVE_FORMATS.index(fmt))
+            for field in fields:
+                # A field is never unmounted. It may sit inside a section that
+                # collapsed to its header, which is not the same as hiding it.
+                assert not field.isHidden(), (mode, fmt, field)
+                assert (field.isVisibleTo(screen)
+                        or screen.security_group.header._collapsed), (mode, fmt, field)
+                if not field.isEnabled():
+                    assert field.toolTip(), (mode, fmt, field)
+            assert screen.archive_group.header.summary_label.text()
+
+
+def test_live_archive_mode_keeps_the_shared_skeleton(opened_archives):
+    shell, view, screen = opened_archives
+    tab = view.state.tab
+    screen.mode_select.select.setCurrentIndex(ARCHIVE_MODES.index("live"))
+    watcher = next(item for item in shell.views.values()
+                   if item.state.tab == tab
+                   and item.state.engine_id == "live_archive")
+    watcher_screen = watcher.pane.screen
+    # Contents has nothing to offer a watcher, but its header keeps the slot
+    # and collapses instead of disappearing from the panel.
+    assert watcher_screen.contents_group.isVisibleTo(watcher_screen)
+    assert watcher_screen.contents_group.header._collapsed
+    assert not watcher_screen.encrypt_names.isEnabled()
+    assert watcher_screen.encrypt_names.toolTip() == "Batch archives only"
 
 
 def test_archives_live_mode_opens_the_watcher_in_this_tab(opened_archives):
@@ -1208,8 +1305,9 @@ def test_archives_drafts_survive_a_rebuild(opened_archives):
     assert not rebuilt.hidden.switch.isChecked()
     assert not rebuilt.hidden_folders.switch.isChecked()
     assert not rebuilt.empty.switch.isChecked()
-    assert not rebuilt.unique.switch.isChecked()
-    assert not rebuilt.name.isVisibleTo(rebuilt)
+    assert rebuilt.unique.switch.isChecked() is False
+    assert rebuilt.name.isVisibleTo(rebuilt)
+    assert not rebuilt.name.isEnabled()
 
 
 def test_archives_selection_and_removal_are_view_state_only(opened_archives):
@@ -1294,16 +1392,16 @@ def test_rename_style_coupling_and_example(opened_rename):
 
     screen.style_select.select.setCurrentIndex(RENAME_STYLES.index("random"))
     assert view.state.settings["rename_style"] == "random"
-    assert screen.prefix.isVisibleTo(screen)
-    assert not screen.start_at.isVisibleTo(screen)
-    assert not screen.padding.isVisibleTo(screen)
-    assert not screen.separator.isVisibleTo(screen)
+    assert screen.prefix.isEnabled()
+    assert not screen.start_at.isEnabled()
+    assert not screen.padding.isEnabled()
+    assert not screen.separator.isEnabled()
     assert "9f2c41a0b7d8e3c5" in screen.example_label.text()
 
     screen.style_select.select.setCurrentIndex(RENAME_STYLES.index("clean"))
-    assert not screen.prefix.isVisibleTo(screen)
-    assert not screen.start_at.isVisibleTo(screen)
-    assert screen.separator.isVisibleTo(screen)
+    assert not screen.prefix.isEnabled()
+    assert not screen.start_at.isEnabled()
+    assert screen.separator.isEnabled()
     screen.separator.select.setCurrentIndex(2)
     assert screen.example_label.text() == "Example: shoot-notes-v2.jpg"
     assert screen._engine_settings()["separator"] == "-"
@@ -1332,8 +1430,8 @@ def test_rename_drafts_survive_a_rebuild(opened_rename):
     assert rebuilt.padding.select.currentIndex() == RENAME_PADDINGS.index(3)
     assert rebuilt.pattern.edit.text() == "*.txt"
     assert rebuilt.collision.select.currentIndex() == 1
-    assert not rebuilt.prefix.isVisibleTo(rebuilt)
-    assert rebuilt.separator.isVisibleTo(rebuilt)
+    assert not rebuilt.prefix.isEnabled()
+    assert rebuilt.separator.isEnabled()
 
 
 def test_rename_selection_and_removal_are_view_state_only(opened_rename):

@@ -905,12 +905,44 @@ The probe shots in `artifacts/m5/` cover dark, paused, activity-log, light and n
 Below roughly 720 px of canvas width the two archive columns stack, so the inspector never covers
 the grid.
 
+### 9.6 Settings skeleton (as built)
+
+Every engine inspector now follows one fixed grammar, chosen as Option A from the review
+previews (`prototypes/settings-skeleton/`).
+
+- **One slot order**: `Task → Source → Format → Options → Security → Output → After →
+  Advanced`. `design/settings.py` maps each group title to its slot, and `Inspector.add_group`
+  raises if a later slot follows an earlier one, so a new screen cannot drift. A screen may skip
+  a slot; it may never reorder one.
+- **Nothing is unmounted by a mode change.** A field the current mode does not read stays in the
+  form, disabled in place with a short tooltip reason (`design/settings.set_available`). A section
+  with nothing applicable collapses to its 29 px header and keeps its position; its header shows
+  the reason while unavailable. Expanding it later restores the user's own collapsed state, and a
+  programmatic sync never reopens a section the user closed.
+- **1-of-N controls reserve one slot.** `FieldSlot` holds every alternative and keeps the tallest
+  height, so swapping Fit within ↔ Scale, CRF ↔ preset ↔ target size, quality ↔ bitrate or trim ↔
+  split never moves the rows below. Images, Video and Audio use it; Documents and Archives keep
+  their fields mounted and disable the rows the task does not read.
+- **The changed control stays anchored.** A programmatic mode or format change runs inside
+  `Inspector.anchor_scroll(widget)`, which restores the scroll offset relative to the control the
+  user just touched. Manual scrolling is untouched.
+- **Group headers carry a right-aligned summary** (`Group.set_summary`), so a collapsed section
+  still says what it holds (`WebP · 85`, `MP4 · H.264 · Convert`, `All pages`, `Names only`).
+  The inspector's "runs in this tab" note is pinned below the scroll area instead of scrolling away.
+- **Archive family parity**: Archives and Live Archive mount the same seven headers in the same
+  order — `Source, Archive, Contents, Compression, Security, Output, After archiving` — and
+  selecting Live changes the canvas and field availability, not the panel.
+- The Documents order is the only visible reorder: `Metadata`, `Optimize` and `OCR` now sit before
+  `Security`, matching the shared slot grammar.
+
 ---
 
 ## 10. Testing
 
-- Existing pytest suite must stay green at every milestone. Last run: 1252 passed, 7 skipped
-  (29:04 on Windows). M5 added 22 watcher tests plus the Archives Mode door test on top of the
+- Existing pytest suite must stay green at every milestone. Last run: 1261 passed, 7 skipped
+  (32:11 on Windows). The settings-skeleton pass added slot/FieldSlot/collapse/scroll unit tests,
+  Archive/Live header parity, a disabled-in-place audit and a summary-on-every-group check on top
+  of the 1252 from M5. M5 added 22 watcher tests plus the Archives Mode door test on top of the
   effective 1224 at M4. The M4 run added 20 tests; the store-path bridge case and the
   manager root case were added after collection and pass with the rest (effective 1224). M3
   closed at 1202 (including one timing assertion that passed on its own); M2 was 1128.
@@ -925,7 +957,7 @@ the grid.
   grouping, multi-engine tabs, duplicate engines in separate tabs, lanes running side by side,
   cancellation, real job through the shared store, activity counts, tab badge/dot,
   detach/close policy, single-instance forwarding).
-- New: screen tests — `tests/test_screens.py` (63: Images composition, draft persistence across
+- New: screen tests — `tests/test_screens.py` (68: Images composition, draft persistence across
   a pane rebuild, selection/removal, filters, preview→start→outputs end to end, reset defaults,
   Home engine chooser, drop-on-Home routing, per-tab session list; Video composition, codec/
   container coupling, remux, resize/track drafts, target-size units, the Review box, and a real
@@ -944,12 +976,16 @@ the grid.
   across a rebuild, root replacement from a drop (and files never replacing it), reset keeping
   the root, a real one-level preview→start that removes emptied parents, and selected scope
   limiting the plan to the chosen parents; every built-in engine resolving to a real screen, the
-  selected segment painting the accent, selects ignoring a closed-list wheel, and every
-  inspector body fitting its panel so fields and popups stay inside the window).
-- New: shell widget tests — `tests/test_shell_widgets.py` (4: tab-strip overflow scrolling,
+  selected segment painting the accent, selects ignoring a closed-list wheel, every inspector
+  body fitting its panel so fields and popups stay inside the window, slot order enforced at
+  construction, fields disabled rather than unmounted across modes, Archive/Live header parity,
+  and a non-empty summary on every group).
+- New: shell widget tests — `tests/test_shell_widgets.py` (9: tab-strip overflow scrolling,
   both chevrons and reveal-on-activate; slider click-jump with the wheel left to the inspector;
   a hidden field taking its gap with it; the popup row following the pointer and the list
-  matching the field's width).
+  matching the field's width; slot order rejection; FieldSlot swapping without moving the rows
+  below; a disabled field keeping its gap; group availability restoring the user's collapse;
+  and scroll anchoring across a programmatic relayout).
 - New: M4 schema and preference tests — `tests/test_engine_schema.py` (9: defaults per type,
   coercion and fallback, required/range/choice/path validation, secret/public split, and the
   `engines.json` round-trip for disabled ids, roots, drafts, fingerprints and a damaged file).
