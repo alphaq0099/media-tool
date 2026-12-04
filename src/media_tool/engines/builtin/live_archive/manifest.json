@@ -13,7 +13,7 @@
     "watch_folder": {"type": "folder", "required": true, "help": "The folder to watch. Only files directly inside it are archived."},
     "destination": {"type": "folder", "required": true, "help": "Where verified archives are written. A subfolder of the watched folder is allowed; the folder itself is not."},
     "archive_name": {"type": "text", "default": "Inbox", "help": "Rollover names are Inbox, Inbox1, Inbox2, and so on."},
-    "archive_format": {"type": "choice", "options": ["zip", "cbz", "7z"], "default": "zip"},
+    "archive_format": {"type": "choice", "options": ["zip", "7z", "cbz"], "default": "zip"},
     "archive_level": {"type": "number", "default": 0, "min": 0, "max": 9},
     "limit_mb": {"type": "number", "default": 0, "min": 0, "max": 1000000, "help": "Roll the archive when it reaches this size. 0 means one archive per settled batch."},
     "archive_encrypt": {"type": "boolean", "default": false, "help": "Encrypt every archive this tab writes. ZIP and 7z only."},

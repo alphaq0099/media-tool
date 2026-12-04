@@ -700,8 +700,7 @@ def test_live_archive_only_stores_a_password_while_encrypting(tmp_path, shell):
     screen.password_field.edit.setText("ignored")
     screen._store_password()
     assert screen.settings.get("password") == ""
-    assert not screen.password_field.isEnabled()
-    assert screen.password_field.toolTip() == "Enable encryption"
+    assert not screen.password_field.isVisibleTo(screen)
 
     # Turning encryption off again forgets the handle instead of keeping a
     # secret that no archive will use.
@@ -728,12 +727,12 @@ def test_live_archive_refuses_cbz_encryption(tmp_path, shell):
     token = screen.settings["password"]
     assert token
 
-    screen.format_select.select.setCurrentIndex(1)  # CBZ
+    screen.format_select.select.setCurrentIndex(2)  # CBZ
     assert not screen.settings.get("archive_encrypt")
     assert screen.settings.get("password") == ""
     assert not screen.encrypt.isEnabled()
     assert screen.encrypt.toolTip() == "CBZ readers cannot open encrypted pages"
-    assert not screen.password_field.isEnabled()
+    assert not screen.password_field.isVisibleTo(screen)
 
 
 def test_live_archive_password_migrates_with_encryption(tmp_path, shell):

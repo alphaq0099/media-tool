@@ -2,8 +2,8 @@
 
 The layout is the same head / canvas / inspector / run bar as Images, Video,
 Audio and Documents. The legacy Archive form changed whole groups with the
-format; this screen keeps every control mounted and hides only what the current
-format cannot use, so a draft survives ZIP -> CBZ -> 7z and back.
+format; this screen keeps the draft alive and hides the few controls a format
+cannot use, so switching ZIP -> 7z -> CBZ and back never loses a choice.
 
 Archive passwords never enter the session settings as text. The field remembers
 a ``private_values`` handle; the handle is stored under the view-only
@@ -67,11 +67,12 @@ DEFAULTS: dict[str, Any] = {
     "archive_number_pages": True,
     "archive_encrypt": False,
     "archive_encrypt_names": True,
+    "keep_originals": True,
     "collision": "unique",
 }
 
-FORMATS = ("zip", "cbz", "7z")
-FORMAT_LABELS = ("ZIP", "CBZ — comic", "7z")
+FORMATS = ("zip", "7z", "cbz")
+FORMAT_LABELS = ("ZIP", "7z", "CBZ — comic")
 FORMAT_SHORT = {"zip": "ZIP", "cbz": "CBZ", "7z": "7z"}
 MODES = ("combined", "separate", "live")
 MODE_LABELS = ("One combined archive", "One archive per input",
@@ -134,7 +135,7 @@ class ArchivesScreen(QWidget):
         self.runbar = RunBar(
             self.theme,
             summary=self._summary(),
-            estimate=self._estimate(),
+            estimate="",
             primary="Start archiving",
             secondary=None,
         )
@@ -203,6 +204,12 @@ class ArchivesScreen(QWidget):
                                  color=self.theme.text_3, spacing=0.6))
         self.selected_chip = Chip(self.theme, "selected", num="0", accent=True, num_first=True)
         head_row.addWidget(self.selected_chip)
+        # Only shown when a selected input cannot be archived in the current
+        # format. A permanent "all supported" strip was pure duplication.
+        self.attention_label = label("", size=11, name="ListFootWarn",
+                                     color=self.theme.warn)
+        self.attention_label.setVisible(False)
+        head_row.addWidget(self.attention_label)
         head_row.addStretch(1)
         self.mode_chip = Chip(self.theme, "ZIP · One archive", icon="archive")
         head_row.addWidget(self.mode_chip)
@@ -211,50 +218,15 @@ class ArchivesScreen(QWidget):
 
         self.table = FileTable(self.theme, ("File", "Size", "Contents"), ())
         column.addWidget(self.table, 1)
-
-        foot = QWidget()
-        foot_row = QHBoxLayout(foot)
-        foot_row.setContentsMargins(2, 8, 2, 12)
-        foot_row.setSpacing(4)
-        self.ready_label = label("0", size=11.5, weight=600, name="ListFootStrong",
-                                 color=self.theme.text_2)
-        foot_row.addWidget(self.ready_label)
-        foot_row.addWidget(label("ready", size=11.5, name="ListFoot",
-                                 color=self.theme.text_3))
-        foot_row.addSpacing(6)
-        self.separator_label = label("·", size=11.5, name="ListFoot", color=self.theme.text_3)
-        foot_row.addWidget(self.separator_label)
-        foot_row.addSpacing(6)
-        self.attention_label = label("", size=11.5, name="ListFootWarn", color=self.theme.warn)
-        foot_row.addWidget(self.attention_label)
-        foot_row.addStretch(1)
-        foot_row.addWidget(label("Output →", size=11.5, name="ListFoot", color=self.theme.text_3))
-        self.output_label = label("", size=11.5, mono=True, name="MonoValue",
-                                  color=self.theme.text_2)
-        foot_row.addWidget(self.output_label)
-        column.addWidget(foot)
         return canvas
 
     def _inspector(self) -> Inspector:
         inspector = Inspector(self.theme)
         inspector.reset_button.clicked.connect(self.reset)
 
-        # The Archive family shares one skeleton: Source, Archive, Contents,
-        # Compression, Security, Output, After archiving. Live Archive mounts
-        # the same seven headers; only the bodies and availability differ.
-        source = inspector.add_group("Source")
-        self.source_group = source
-        self.source_value = label(
-            "", size=12.5, weight=600, color=self.theme.text, name="FieldValue")
-        source.add(self.source_value)
-        add_files = Button(
-            self.theme, "Add files or folders…", variant="ghost", small=True)
-        add_files.clicked.connect(self.add_files)
-        source.add(add_files)
-        source.add(label(
-            "Inputs are chosen in the canvas; this row keeps the slot stable.",
-            size=10.5, color=self.theme.text_3, wrap=True))
-
+        # Batch Archives chooses inputs in the canvas; a Source group there was
+        # a duplicate. Live Archive keeps a real Source group for the watched
+        # folder. Both still share the Archive → … slots in the same order.
         archive = inspector.add_group("Archive")
         self.archive_group = archive
         mode = str(self.settings.get("archive_mode", "combined"))
@@ -280,7 +252,7 @@ class ArchivesScreen(QWidget):
 
         self.dependency_note = label(
             "7-Zip is required for 7z and encrypted ZIP files. Install 7-Zip, "
-            "or choose an unencrypted ZIP/CBZ.",
+            "or choose an unencrypted ZIP or CBZ.",
             size=10.5, color=self.theme.warn, wrap=True)
         archive.add(self.dependency_note, gap=2)
 
@@ -311,17 +283,20 @@ class ArchivesScreen(QWidget):
         self.exclusions.edit.setPlaceholderText("*.tmp; cache; build/*")
         self.exclusions.edit.textChanged.connect(self._changed)
         contents.add(self.exclusions)
+        contents.add(label(
+            "Separate patterns with semicolons. They match names or relative "
+            "paths at any depth and are case-insensitive.",
+            size=10.5, color=self.theme.text_3, wrap=True))
 
+        # CBZ-only, so it is hidden rather than disabled for ZIP/7z. A format
+        # change is deliberate; the short reflow is less confusing than an
+        # unusable switch sitting in the form.
         self.number_pages = SwitchRow(
             self.theme, "Number pages (0001, 0002…)",
             note="CBZ readers show pages in filename order",
             checked=bool(self.settings.get("archive_number_pages", True)))
         self.number_pages.switch.toggled.connect(self._changed)
-        contents.add(self.number_pages)
-        contents.add(label(
-            "Separate patterns with semicolons. They match names or relative "
-            "paths at any depth and are case-insensitive.",
-            size=10.5, color=self.theme.text_3, wrap=True))
+        contents.add(self.number_pages, gap=2)
 
         compression = inspector.add_group("Compression")
         self.compression_group = compression
@@ -382,12 +357,17 @@ class ArchivesScreen(QWidget):
         browse = Button(self.theme, "Browse folder…", variant="ghost", small=True)
         browse.clicked.connect(self.browse_destination)
         output.add(browse)
-        self.keep_originals = SwitchRow(
-            self.theme, "Keep originals",
-            note="Archiving never modifies or deletes a source",
-            checked=True)
-        self.keep_originals.setEnabled(False)
-        output.add(self.keep_originals, gap=0)
+        # The old "Keep originals" switch was decorative: the engine always
+        # kept sources. This switch is real and runs only after the archive is
+        # verified. It moves included files to the Recycle Bin; folders and
+        # excluded files stay where they are.
+        self.remove_originals = SwitchRow(
+            self.theme, "Remove originals after archiving",
+            note="Moves verified source files to the Recycle Bin. "
+                 "Folders and excluded files stay.",
+            checked=not bool(self.settings.get("keep_originals", True)))
+        self.remove_originals.switch.toggled.connect(self._changed)
+        output.add(self.remove_originals, gap=0)
         self.unique = SwitchRow(
             self.theme, "Unique name on conflict",
             note="Never overwrite an existing archive",
@@ -395,17 +375,6 @@ class ArchivesScreen(QWidget):
         self.unique.switch.toggled.connect(self._changed)
         output.add(self.unique, gap=2)
 
-        after = inspector.add_group("After archiving", collapsed=True)
-        self.after_group = after
-        after.set_summary("Never modifies a source")
-        after.add(label(
-            "Archiving never modifies or deletes a source.",
-            size=10.5, color=self.theme.text_3, wrap=True))
-
-        inspector.finish(
-            f'<b style="color:{self.theme.text_2}">Runs in this tab.</b> '
-            "Each tab has its own archive lane — start as many as you need."
-        )
         return inspector
 
     # -- state -----------------------------------------------------------
@@ -467,6 +436,7 @@ class ArchivesScreen(QWidget):
             "archive_number_pages": self.number_pages.switch.isChecked(),
             "archive_encrypt": self.encrypt.switch.isChecked(),
             "archive_encrypt_names": self.encrypt_names.switch.isChecked(),
+            "keep_originals": not self.remove_originals.switch.isChecked(),
             "collision": "unique" if self.unique.switch.isChecked() else "skip",
             "_archive_password_token": self._password_token,
         }
@@ -638,36 +608,27 @@ class ArchivesScreen(QWidget):
         encrypting = self._encrypting()
         showing = self.show_password.switch.isChecked()
 
-        # Option A: nothing leaves the panel on a mode change. Fields that do
-        # not apply are disabled in place; a section with no applicable field
-        # collapses to its header and keeps its position.
-        set_available(
-            self.name, mode == "combined",
-            "One combined archive only")
-        set_available(self.number_pages, cbz, "CBZ only")
-        set_available(self.empty, not cbz, "CBZ has no folder entries")
+        # Group order never changes, but a control the current format or mode
+        # cannot read leaves the form and the group reflows. Only the whole
+        # Security section, which has nothing to show for CBZ, still collapses.
+        self.name.setVisible(mode == "combined")
+        self.number_pages.setVisible(cbz)
+        self.empty.setVisible(not cbz)
         set_available(
             self.encrypt, not cbz,
             "CBZ readers cannot open encrypted pages")
-        needs_encryption = "Enable encryption"
-        set_available(self.password, encrypting and not cbz, needs_encryption)
-        set_available(
-            self.confirm, encrypting and not cbz and not showing,
-            needs_encryption)
-        set_available(
-            self.show_password, encrypting and not cbz, needs_encryption)
-        set_available(
-            self.encrypt_names, encrypting and fmt == "7z",
-            "7z only" if encrypting else needs_encryption)
-        set_available(
-            self.keep_originals, False,
-            "Archiving never modifies or deletes a source")
+        # The password sub-section only exists while encryption is on. It is
+        # mounted once and shown/hidden, so its draft token survives.
+        for widget in (self.password, self.show_password):
+            widget.setVisible(encrypting and not cbz)
+        self.confirm.setVisible(encrypting and not cbz and not showing)
+        self.encrypt_names.setVisible(encrypting and fmt == "7z")
         self.security_group.set_available(
             not cbz, reason="CBZ readers cannot open encrypted pages")
 
         problem = self._password_problem()
         self.password_note.setText(problem)
-        self.password_note.setVisible(bool(problem))
+        self.password_note.setVisible(bool(problem) and encrypting)
 
         external = fmt == "7z" or encrypting
         missing = external and self._seven_missing()
@@ -683,9 +644,10 @@ class ArchivesScreen(QWidget):
             "Unavailable" if cbz else
             ("On" if encrypting else "Off"))
         destination = self.destination.edit.text().strip()
+        target = os.path.basename(destination) if destination else "Beside inputs"
         self.output_group.set_summary(
-            os.path.basename(destination) if destination else "Beside inputs")
-        self.source_group.set_summary(self.source_value.text())
+            f"{target} · remove originals" if self.remove_originals.switch.isChecked()
+            else target)
 
         self.mode_crumb.setText(f"{FORMAT_SHORT[fmt]} · {MODE_CRUMBS[MODES.index(mode)]}")
         self.mode_chip.set_values(f"{FORMAT_SHORT[fmt]} · {MODE_CRUMBS[MODES.index(mode)]}")
@@ -698,7 +660,7 @@ class ArchivesScreen(QWidget):
         known = set(paths)
         self._selected &= known
         rows = []
-        ready = issues = 0
+        issues = 0
         total = 0
         folders = 0
         for path in paths:
@@ -716,9 +678,7 @@ class ArchivesScreen(QWidget):
             elif exists:
                 total += size
             supported = exists and self._supported(path)
-            if supported:
-                ready += 1
-            else:
+            if not supported:
                 issues += 1
             note = "" if supported else (
                 "· missing" if not exists else f"· needs {self._requirement()}")
@@ -745,68 +705,72 @@ class ArchivesScreen(QWidget):
             bytes_text = readable_size(total)
         self.files_chip.set_values(f"{len(paths)} inputs", bytes_text)
         self.selected_chip.set_values(num=str(len(self._selected)))
-        files = max(0, len(paths) - folders)
-        parts = []
-        if files:
-            parts.append(f"{files} file" + ("" if files == 1 else "s"))
-        if folders:
-            parts.append(f"{folders} folder" + ("" if folders == 1 else "s"))
-        self.source_value.setText(" · ".join(parts) or "No inputs")
-        self.source_group.set_summary(self.source_value.text())
-        self.ready_label.setText(str(ready))
-        if not paths:
-            self.attention_label.setText("add files or folders to begin")
-        else:
-            self.attention_label.setText(
-                f"{issues} need attention" if issues else "all supported")
-        self.separator_label.setVisible(bool(issues))
-        self.output_label.setText(self.settings.get("destination") or "Beside each source")
+        if issues:
+            self.attention_label.setText(f"{issues} need attention")
+        self.attention_label.setVisible(bool(issues))
         self._update_summary()
 
+    def _selection_stats(self) -> tuple[int, int, int, int]:
+        """Ready / attention counts and known bytes for the selected inputs."""
+        ready = issues = total = folders = 0
+        for path in self._plan_paths():
+            item = Path(path)
+            try:
+                is_dir = item.is_dir()
+                exists = item.exists()
+                size = 0 if is_dir else item.stat().st_size
+            except OSError:
+                is_dir, exists, size = False, False, 0
+            if is_dir:
+                folders += 1
+            elif exists:
+                total += size
+            if exists and self._supported(path):
+                ready += 1
+            else:
+                issues += 1
+        return ready, issues, total, folders
+
+    @staticmethod
+    def _size_text(size: int, folders: int) -> str:
+        if folders and size:
+            return f"{readable_size(size)} + {folders} folder{'s' if folders != 1 else ''}"
+        if folders:
+            return f"{folders} folder{'s' if folders != 1 else ''}"
+        return readable_size(size)
+
     def _summary(self) -> tuple[tuple[str, str], ...]:
-        count = len(self._selected)
+        """One complete sentence: readiness, target, level, retention, size, place."""
+        ready, _issues, size, folders = self._selection_stats()
+        total = len(self._plan_paths())
         settings = self._ui_settings() if hasattr(self, "destination") else self.settings
         fmt = str(settings.get("archive_format", "zip"))
         mode = str(settings.get("archive_mode", "combined"))
         level = settings.get("archive_level", 6)
         level_index = LEVELS.index(level) if level in LEVELS else 2
-        detail = (f"{FORMAT_SHORT.get(fmt, 'ZIP')} · "
-                  f"{MODE_CRUMBS[MODES.index(mode)] if mode in MODES else 'One archive'}"
-                  f" · {LEVEL_SHORT[level_index]}")
-        if fmt != "cbz" and settings.get("archive_encrypt"):
-            detail += " · encrypted"
+        destination = str(settings.get("destination") or "").strip()
+        place = Path(destination).name if destination else "Same folder"
+        retention = ("Originals kept" if settings.get("keep_originals", True)
+                     else "Originals removed")
+        detail = " · ".join((
+            FORMAT_SHORT.get(fmt, "ZIP"),
+            MODE_CRUMBS[MODES.index(mode)] if mode in MODES else "One archive",
+            LEVEL_SHORT[level_index].title(),
+            retention,
+            self._size_text(size, folders),
+            place,
+        ))
         return (
-            (f"{count} input{'s' if count != 1 else ''}", "strong"),
-            ("→", "sep"),
-            (detail, "normal"),
+            (f"{ready}/{total} Ready", "strong"),
             ("·", "sep"),
-            ("originals kept", "normal"),
+            (detail, "normal"),
         )
-
-    def _estimate(self) -> str:
-        paths = self._plan_paths()
-        if not paths:
-            return "nothing selected"
-        total = 0
-        folders = 0
-        for path in paths:
-            try:
-                item = Path(path)
-                if item.is_dir():
-                    folders += 1
-                elif item.is_file():
-                    total += item.stat().st_size
-            except OSError:
-                pass
-        if folders and total:
-            return f"{readable_size(total)} + {folders} folder{'s' if folders != 1 else ''}"
-        if folders:
-            return f"{folders} folder{'s' if folders != 1 else ''} to scan"
-        return f"{readable_size(total)} in"
 
     def _update_summary(self) -> None:
         if hasattr(self, "runbar"):
-            self.runbar.set_summary(self._summary(), self._estimate())
+            # The whole sentence lives in the summary now; the estimate label
+            # would only repeat the size or place already in it.
+            self.runbar.set_summary(self._summary(), "")
 
     def toggle(self, path: str, selected: bool) -> None:
         if selected:

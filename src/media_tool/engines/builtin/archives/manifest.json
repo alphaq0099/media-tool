@@ -18,10 +18,11 @@
     "archive_hidden": {"type": "boolean", "default": true},
     "archive_hidden_folders": {"type": "boolean", "default": true},
     "archive_empty_dirs": {"type": "boolean", "default": true},
-    "archive_format": {"type": "choice", "options": ["zip", "cbz", "7z"], "default": "zip"},
+    "archive_format": {"type": "choice", "options": ["zip", "7z", "cbz"], "default": "zip"},
     "archive_number_pages": {"type": "boolean", "default": true},
     "archive_encrypt": {"type": "boolean", "default": false},
     "archive_encrypt_names": {"type": "boolean", "default": true},
+    "keep_originals": {"type": "boolean", "default": true, "help": "Move verified source files to the Recycle Bin after the archive is saved."},
     "collision": {"type": "choice", "options": ["unique", "skip"], "default": "unique"}
   }
 }

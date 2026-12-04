@@ -14,7 +14,7 @@ class ArchivesEngine(BuiltinBatchEngine):
     def validate_request(self, request: PlanRequest) -> Sequence[str]:
         messages = []
         if request.archive_format not in ("zip", "cbz", "7z"):
-            messages.append("Choose ZIP, CBZ or 7z.")
+            messages.append("Choose ZIP, 7z or CBZ.")
         if request.archive_format == "cbz" and request.archive_encrypt:
             messages.append("CBZ does not support encryption in comic readers.")
         if request.archive_mode not in ("combined", "separate"):
@@ -28,7 +28,7 @@ class ArchivesEngine(BuiltinBatchEngine):
             if not resolve_tool("7z"):
                 messages.append(
                     "7-Zip is required for 7z and encrypted ZIP archives. "
-                    "Install 7-Zip or choose an unencrypted ZIP/CBZ.")
+                    "Install 7-Zip or choose an unencrypted ZIP or CBZ.")
         return messages
 
     def _legacy_plan(self, records, request, cancelled):

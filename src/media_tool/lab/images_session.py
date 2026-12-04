@@ -209,8 +209,4 @@ class ImagesSession(QWidget):
         advanced.add(SwitchRow(theme, "Copy color profile", checked=True), gap=0)
         advanced.add(SwitchRow(theme, "Threads per job", checked=False), gap=2)
 
-        inspector.finish(
-            f'<b style="color:{theme.text_2}">Runs in this tab.</b> '
-            "Other tabs keep their own inputs, settings and jobs — start as many as you want."
-        )
         return inspector

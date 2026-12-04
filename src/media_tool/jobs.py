@@ -743,6 +743,18 @@ def execute_job(store, job_id, cancelled=lambda: False, paused=lambda: False,
                 cleanup_message = cleanup_original(store, item["id"], cancelled, hook)
                 message = message.replace("Original kept.", "") + " " + cleanup_message
             store.set_item(item["id"], "succeeded", message)
+            if job["adapter"] == "archives" and not spec.get("keep_originals", True):
+                # The archive is already verified and committed. Cleanup is a
+                # separate pass that re-checks the output and every source, so
+                # a cleanup failure can never invalidate the archive; it just
+                # leaves the originals in place with a note.
+                from .archive_cleanup import cleanup_archive
+                try:
+                    cleanup_archive(store, item["id"], cancelled, hook)
+                except Exception as cleanup_error:
+                    store.set_item(
+                        item["id"], "succeeded",
+                        f"{message} Originals kept: {cleanup_error}")
         except Exception as error:
             # Never remove a committed output, even if history/disk writes failed.
             state = "cancelled" if isinstance(error, Cancelled) else "failed"

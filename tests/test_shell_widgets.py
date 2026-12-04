@@ -241,6 +241,26 @@ def test_a_disabled_field_stays_in_the_layout(app):  # noqa: F811
     assert group.body.height() == before
 
 
+def test_group_summary_grows_with_its_text_and_clears_the_chevron(app):  # noqa: F811
+    ensure_fonts()
+    group = Group(DARK, "Archive")
+    group.set_summary("ZIP · One archive")
+    group.resize(300, 120)
+    group.show()
+    QTest.qWait(20)
+
+    header = group.header
+    summary = header.summary_label
+    before = summary.width()
+    summary.setText("7z · One archive per input · encrypted")
+    QTest.qWait(20)
+    assert summary.width() > before
+    assert summary.sizeHint().width() >= summary.width()
+    # The summary may elide, but it must stop before the chevron's left edge.
+    assert summary.geometry().right() < header._chevron.geometry().left()
+    group.close()
+
+
 def test_anchor_scroll_keeps_the_trigger_at_the_same_viewport_offset(app):  # noqa: F811
     """A programmatic collapse must not slide the control the user just used."""
     ensure_fonts()
@@ -251,7 +271,6 @@ def test_anchor_scroll_keeps_the_trigger_at_the_same_viewport_offset(app):  # no
         group = inspector.add_group("Options")
         group.add(RangeField(DARK, f"Value {index}", value=50))
         groups.append(group)
-    inspector.finish("Pinned note")
     inspector.show()
     QTest.qWait(30)
 

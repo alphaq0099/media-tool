@@ -350,9 +350,6 @@ QLabel#GroupSummary {
 QWidget#FieldSlot {
     background: transparent;
 }
-QFrame#InspectorFooter {
-    background: %(surface)s;
-}
 QLabel#FieldLabel:disabled, QLabel#FieldHint:disabled,
 QLabel#SwitchTitle:disabled, QLabel#SwitchNote:disabled,
 QLabel#FieldSuffix:disabled {
@@ -448,14 +445,6 @@ QLabel#SwitchTitle {
     color: %(text)s;
 }
 QLabel#SwitchNote {
-    color: %(text_3)s;
-}
-QFrame#Note {
-    background: %(surface_2)s;
-    border: 1px solid %(border)s;
-    border-radius: 8px;
-}
-QLabel#NoteText {
     color: %(text_3)s;
 }
 

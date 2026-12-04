@@ -869,7 +869,12 @@ class GroupHeader(QWidget):
         self.summary_label = ElidedLabel(
             "", theme, size=10.5, color=theme.text_3, name="GroupSummary")
         self.summary_label.setVisible(False)
+        # The summary may shrink to nothing before it reaches the chevron; it
+        # must never paint beneath it.
+        self.summary_label.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         row.addWidget(self.summary_label)
+        row.addSpacing(2)
         self._chevron = QLabel()
         self._chevron.setPixmap(icons.pixmap("chev", theme.text_3, 14))
         self._chevron.setFixedSize(14, 14)
@@ -1042,16 +1047,6 @@ class Inspector(QFrame):
 
         scroll.setWidget(body)
         outer.addWidget(scroll)
-
-        # The run-note stays pinned under the scroll area: a long form scrolls
-        # past it, but the promise ("runs in this tab") is always visible.
-        self.footer = QWidget()
-        self.footer.setObjectName("InspectorFooter")
-        self._footer_layout = QVBoxLayout(self.footer)
-        self._footer_layout.setContentsMargins(16, 0, 16, 14)
-        self._footer_layout.setSpacing(0)
-        self.footer.setVisible(False)
-        outer.addWidget(self.footer)
         self._slot_cursor = -1
 
     def add_group(
@@ -1083,23 +1078,6 @@ class Inspector(QFrame):
         """Hold ``widget`` at its on-screen offset across a programmatic rebuild."""
         return anchored_scroll(self, widget)
 
-    def finish(self, note_text: str) -> None:
-        while self._footer_layout.count():
-            item = self._footer_layout.takeAt(0)
-            widget = item.widget() if item is not None else None
-            if widget is not None:
-                widget.setParent(None)
-                widget.deleteLater()
-        note = QFrame()
-        note.setObjectName("Note")
-        note_row = QHBoxLayout(note)
-        note_row.setContentsMargins(10, 8, 10, 8)
-        text = label(note_text, size=11, name="NoteText", color=self.theme.text_3, wrap=True)
-        text.setTextFormat(Qt.TextFormat.RichText)
-        note_row.addWidget(text)
-        self._footer_layout.addWidget(note)
-        self.footer.setVisible(True)
-
 
 # --------------------------------------------------------------------------- run bar
 class RunBar(QFrame):
@@ -1127,8 +1105,14 @@ class RunBar(QFrame):
         for text, role in summary:
             name = "RunSep" if role == "sep" else ("RunStrong" if role == "strong" else "RunSummary")
             colour = theme.text_3 if role == "sep" else (theme.text if role == "strong" else theme.text_2)
-            widget = label(text, size=12, weight=600 if role == "strong" else 400,
-                           name=name, color=colour)
+            if role == "normal":
+                # The detail is the flexible part of the sentence. Eliding it
+                # keeps a long destination or codec list from pushing the
+                # primary button off the run bar at narrow widths.
+                widget = ElidedLabel(text, theme, size=12, color=colour, name=name)
+            else:
+                widget = label(text, size=12, weight=600 if role == "strong" else 400,
+                               name=name, color=colour)
             summary_row.addWidget(widget)
             self._summary_labels.append((widget, role))
         self.estimate_label = label(estimate, size=11, mono=True, name="RunEst", color=theme.text_3)

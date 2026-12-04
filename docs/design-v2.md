@@ -910,31 +910,49 @@ the grid.
 
 ### 9.6 Settings skeleton (as built)
 
-Every engine inspector now follows one fixed grammar, chosen as Option A from the review
-previews (`prototypes/settings-skeleton/`).
+Every engine inspector follows one fixed slot grammar. The archive family was then tightened
+after review so that a control the current choice cannot read leaves the form instead of sitting
+there dead.
 
 - **One slot order**: `Task → Source → Format → Options → Security → Output → After →
   Advanced`. `design/settings.py` maps each group title to its slot, and `Inspector.add_group`
   raises if a later slot follows an earlier one, so a new screen cannot drift. A screen may skip
   a slot; it may never reorder one.
-- **Nothing is unmounted by a mode change.** A field the current mode does not read stays in the
-  form, disabled in place with a short tooltip reason (`design/settings.set_available`). A section
-  with nothing applicable collapses to its 29 px header and keeps its position; its header shows
-  the reason while unavailable. Expanding it later restores the user's own collapsed state, and a
-  programmatic sync never reopens a section the user closed.
+- **Hide what cannot apply, then reflow (archive family).** A field the current format or mode
+  does not read is hidden, and the group closes the gap: `Number pages` exists only for CBZ, the
+  password/confirm/show block only while `Encrypt archive` is on, `Encrypt file names` only for
+  an encrypted 7z, and the batch `Archive name` only in one-archive mode. Batch Archives also
+  dropped its `Source` group (inputs are selected in the canvas) and its empty `After archiving`
+  group. A dependent control that stays visible is still disabled in place with a reason
+  (`design/settings.set_available`), and a section with nothing applicable collapses to its 29 px
+  header — that is why `Security` collapses for CBZ rather than disappearing.
 - **1-of-N controls reserve one slot.** `FieldSlot` holds every alternative and keeps the tallest
   height, so swapping Fit within ↔ Scale, CRF ↔ preset ↔ target size, quality ↔ bitrate or trim ↔
-  split never moves the rows below. Images, Video and Audio use it; Documents and Archives keep
-  their fields mounted and disable the rows the task does not read.
+  split never moves the rows below. Images, Video and Audio use it. The archive family hides
+  inapplicable rows and accepts the short reflow as the clearer trade.
 - **The changed control stays anchored.** A programmatic mode or format change runs inside
   `Inspector.anchor_scroll(widget)`, which restores the scroll offset relative to the control the
   user just touched. Manual scrolling is untouched.
 - **Group headers carry a right-aligned summary** (`Group.set_summary`), so a collapsed section
   still says what it holds (`WebP · 85`, `MP4 · H.264 · Convert`, `All pages`, `Names only`).
-  The inspector's "runs in this tab" note is pinned below the scroll area instead of scrolling away.
-- **Archive family parity**: Archives and Live Archive mount the same seven headers in the same
-  order — `Source, Archive, Contents, Compression, Security, Output, After archiving` — and
-  selecting Live changes the canvas and field availability, not the panel.
+  The summary asks for its measured width plus a few pixels and invalidates its geometry when the
+  text changes, so a longer summary grows instead of staying clipped under the chevron. The old
+  pinned "runs in this tab" note was removed from every engine.
+- **Shared archive slots, not identical headers.** Batch Archives mounts
+  `Archive → Contents → Compression → Security → Output`; Live Archive keeps the real
+  `Source` ("Watch folder") and `After archiving` groups, so it mounts
+  `Source, Archive, Contents, Compression, Security, Output, After archiving`. Both still use the
+  same slot order, and selecting Live changes the canvas and field availability, not the grammar.
+- **Archive format order is `ZIP, 7z, CBZ`** in both engines and their manifests. CBZ stays last
+  because it is the specialised comic target.
+- **Originals are a real choice.** Batch Archives replaces the decorative `Keep originals` switch
+  with `Remove originals after archiving`; Live Archive keeps its functional `Keep originals`
+  under `After archiving`. Both use the same verified cleanup pass: it runs only after the archive
+  is fully verified and committed, moves only included source files to the Recycle Bin / Trash,
+  leaves excluded files and folder shells alone, and records a per-file ledger. If cleanup fails
+  or is cancelled, the archive stays succeeded and the remaining originals stay where they are
+  with a note. The explicit Results cleanup action remains for archives created before the option
+  was set.
 - The Documents order is the only visible reorder: `Metadata`, `Optimize` and `OCR` now sit before
   `Security`, matching the shared slot grammar.
 
@@ -942,9 +960,11 @@ previews (`prototypes/settings-skeleton/`).
 
 ## 10. Testing
 
-- Existing pytest suite must stay green at every milestone. Last run: 1266 passed, 7 skipped
-  (34:05 on Windows). The settings-skeleton pass added slot/FieldSlot/collapse/scroll unit tests,
-  Archive/Live header parity, a disabled-in-place audit and a summary-on-every-group check on top
+- Existing pytest suite must stay green at every milestone. Last run: 1268 passed, 7 skipped
+  (39:57 on Windows). The archive-review pass added the hide/reflow checks, the group-summary
+  geometry test and the automatic post-verify cleanup test on top of the 1266 from the
+  settings-skeleton and live-security passes. That pass in turn added slot/FieldSlot/collapse/
+  scroll unit tests, Archive/Live slot-order parity, and a summary-on-every-group check on top
   of the 1252 from M5. The Live Archive encryption controls added validation and append tests on
   top of that. M5 added 22 watcher tests plus the Archives Mode door test on top of the
   effective 1224 at M4. The M4 run added 20 tests; the store-path bridge case and the
@@ -972,9 +992,10 @@ previews (`prototypes/settings-skeleton/`).
   metadata/page drafts across a rebuild, password tokens and mismatch handling,
   selection/removal, a real merge preview→start, and split page counts staying unknown;
   Archives composition, format/mode coupling (including the Live archive door that opens the
-  watcher in the tab without saving “live” as a batch mode), CBZ page rules, encryption tokens
-  and mismatch handling, drafts across a rebuild, selection/removal, and a real folder plan
-  preview→start as a verified ZIP; Rename composition, style coupling and example names, drafts
+  watcher in the tab without saving “live” as a batch mode), CBZ page rules, the
+  hide-and-reflow rules, encryption tokens and mismatch handling, drafts across a rebuild,
+  selection/removal, and a real folder plan preview→start as a verified ZIP; Rename composition,
+  style coupling and example names, drafts
   across a rebuild, selection/removal, a real in-place preview→start that adopts the committed
   names, and pattern skipping; Folders composition, all/selected scope with exclusion, drafts
   across a rebuild, root replacement from a drop (and files never replacing it), reset keeping
@@ -982,14 +1003,16 @@ previews (`prototypes/settings-skeleton/`).
   limiting the plan to the chosen parents; every built-in engine resolving to a real screen, the
   selected segment painting the accent, selects ignoring a closed-list wheel, every inspector
   body fitting its panel so fields and popups stay inside the window, slot order enforced at
-  construction, fields disabled rather than unmounted across modes, Archive/Live header parity,
-  and a non-empty summary on every group).
-- New: shell widget tests — `tests/test_shell_widgets.py` (9: tab-strip overflow scrolling,
+  construction, inapplicable archive rows hidden with the group reflowing, dependent controls
+  disabled with a reason, batch/live header lists matching their skipped slots, and a non-empty
+  summary on every group).
+- New: shell widget tests — `tests/test_shell_widgets.py` (10: tab-strip overflow scrolling,
   both chevrons and reveal-on-activate; slider click-jump with the wheel left to the inspector;
   a hidden field taking its gap with it; the popup row following the pointer and the list
   matching the field's width; slot order rejection; FieldSlot swapping without moving the rows
   below; a disabled field keeping its gap; group availability restoring the user's collapse;
-  and scroll anchoring across a programmatic relayout).
+  a group summary growing with its text and clearing the chevron; and scroll anchoring across a
+  programmatic relayout).
 - New: M4 schema and preference tests — `tests/test_engine_schema.py` (9: defaults per type,
   coercion and fallback, required/range/choice/path validation, secret/public split, and the
   `engines.json` round-trip for disabled ids, roots, drafts, fingerprints and a damaged file).
@@ -1009,6 +1032,10 @@ previews (`prototypes/settings-skeleton/`).
   failed-batch retry, journal contents, engine validation (a subfolder destination is allowed,
   the watched folder itself is refused), screen/lane sync, the watcher breadcrumb returning to
   Archives, the destination redirect to `Archives`, and password-token persistence).
+- New: archive source cleanup tests — `tests/test_archive_cleanup.py` (the batch job's automatic
+  post-verify move, included-only and idempotent cleanup, partial Recycle Bin failure, changed
+  source/output, a pending job, cancellation, interruption/replacement, and the explicit Results
+  review action).
 - New: screenshot diff harness (`scripts/capture_design_lab.py`), run manually; the gate test
   runs automatically when the local prototype shots exist.
 - Manual: keyboard-only pass, 125/150/200 % DPI, light/dark, reduce motion.

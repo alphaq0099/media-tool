@@ -478,10 +478,6 @@ class VideoScreen(QWidget):
         advanced.add(self.omissions, gap=2)
         advanced.set_summary("3 options")
 
-        inspector.finish(
-            f'<b style="color:{self.theme.text_2}">Runs in this tab.</b> '
-            "Each tab has its own encode lane — start as many as you need."
-        )
         return inspector
 
     # -- state -----------------------------------------------------------

@@ -1079,8 +1079,11 @@ def test_archives_screen_matches_the_session(opened_archives):
              if cell.objectName() == "Cell"]
     assert cells == ["—", "—"]
     assert screen.selected_chip._num_label.text() == "3"
-    assert screen.ready_label.text() == "3"
-    assert screen.runbar._summary_labels[2][0].text() == "ZIP · One archive · balanced"
+    assert screen.runbar._summary_labels[0][0].text() == "3/3 Ready"
+    assert screen.runbar._summary_labels[2][0].text() == (
+        f"ZIP · One archive · Balanced · Originals kept · "
+        f"{readable_size(total)} + 1 folder · Same folder")
+    assert screen.runbar.estimate_label.text() == ""
     assert screen.mode_chip._text_label.text() == "ZIP · One archive"
     assert screen.runbar.primary.text() == "Start archiving"
     assert screen.runbar.primary.isEnabled()
@@ -1091,11 +1094,9 @@ def test_archives_format_and_mode_coupling(opened_archives):
 
     screen.mode_select.select.setCurrentIndex(ARCHIVE_MODES.index("separate"))
     assert view.state.settings["archive_mode"] == "separate"
-    # Option A keeps the field mounted and disables it in place: the slot does
-    # not move, so switching modes never reshuffles the panel.
-    assert screen.name.isVisibleTo(screen)
-    assert not screen.name.isEnabled()
-    assert screen.name.toolTip() == "One combined archive only"
+    # A field the current mode cannot read leaves the form; the group reflows
+    # around it instead of keeping a dead control in place.
+    assert not screen.name.isVisibleTo(screen)
     assert "One per input" in screen.mode_crumb.text()
 
     screen.format_select.select.setCurrentIndex(ARCHIVE_FORMATS.index("cbz"))
@@ -1104,17 +1105,18 @@ def test_archives_format_and_mode_coupling(opened_archives):
     assert screen.number_pages.isEnabled()
     assert screen.security_group.isVisibleTo(screen)
     assert screen.security_group.header._collapsed
-    assert screen.empty.isVisibleTo(screen) and not screen.empty.isEnabled()
+    assert not screen.empty.isVisibleTo(screen)
     assert screen._engine_settings()["archive_encrypt"] is False
-    assert screen.ready_label.text() == "1"  # only the folder can hold pages
+    assert screen.runbar._summary_labels[0][0].text() == "1/3 Ready"
+    assert screen.attention_label.isVisibleTo(screen)
     assert "2 need attention" in screen.attention_label.text()
 
     screen.format_select.select.setCurrentIndex(ARCHIVE_FORMATS.index("7z"))
     assert not screen.security_group.header._collapsed
     assert screen.security_group.isVisibleTo(screen)
-    assert screen.number_pages.isVisibleTo(screen)
-    assert not screen.number_pages.isEnabled()
+    assert not screen.number_pages.isVisibleTo(screen)
     assert screen.empty.isVisibleTo(screen) and screen.empty.isEnabled()
+    assert screen.archive_group.header.summary_label.text() == "7z · One per input"
 
 
 def test_every_engine_keeps_a_summary_on_every_group(
@@ -1156,30 +1158,49 @@ def test_archive_family_shares_the_same_seven_headers(opened_archives):
         return [group.header.findChild(QLabel, "GroupTitle").text()
                 for group in groups if isinstance(group, Group)]
 
-    expected = ["Source", "Archive", "Contents", "Compression", "Security",
-                "Output", "After archiving"]
-    assert titles(screen) == expected
-    assert titles(watcher_screen) == expected
+    # Batch inputs live in the canvas, so its Source group is gone; the batch
+    # "After archiving" group was empty and is gone too. Live keeps both
+    # because it really watches a folder and really decides what to keep.
+    batch = ["Archive", "Contents", "Compression", "Security", "Output"]
+    live = ["Source", "Archive", "Contents", "Compression", "Security",
+            "Output", "After archiving"]
+    assert titles(screen) == batch
+    assert titles(watcher_screen) == live
 
 
-def test_archive_mode_changes_never_unmount_a_field(opened_archives):
-    _shell, _view, screen = opened_archives
-    fields = [screen.name, screen.number_pages, screen.empty, screen.encrypt,
-              screen.password, screen.confirm, screen.show_password,
-              screen.encrypt_names]
+def test_archive_form_hides_only_what_the_format_cannot_read(opened_archives):
+    _shell, view, screen = opened_archives
+    screen.encrypt.switch.setChecked(False)
+    screen.encrypt.switch.toggled.emit(False)
     for mode in ("combined", "separate"):
         screen.mode_select.select.setCurrentIndex(ARCHIVE_MODES.index(mode))
         for fmt in ARCHIVE_FORMATS:
             screen.format_select.select.setCurrentIndex(ARCHIVE_FORMATS.index(fmt))
-            for field in fields:
-                # A field is never unmounted. It may sit inside a section that
-                # collapsed to its header, which is not the same as hiding it.
-                assert not field.isHidden(), (mode, fmt, field)
-                assert (field.isVisibleTo(screen)
-                        or screen.security_group.header._collapsed), (mode, fmt, field)
-                if not field.isEnabled():
-                    assert field.toolTip(), (mode, fmt, field)
+            combined, cbz = mode == "combined", fmt == "cbz"
+            assert screen.name.isVisibleTo(screen) is combined, (mode, fmt)
+            assert screen.empty.isVisibleTo(screen) is not cbz, (mode, fmt)
+            assert screen.number_pages.isVisibleTo(screen) is cbz, (mode, fmt)
+            # Encryption is off, so the whole password block is gone.
+            for field in (screen.password, screen.confirm, screen.show_password,
+                          screen.encrypt_names):
+                assert not field.isVisibleTo(screen), (mode, fmt, field)
             assert screen.archive_group.header.summary_label.text()
+            assert view.state.settings["archive_mode"] == mode
+            assert view.state.settings["archive_format"] == fmt
+
+    # Encryption is on and the format is 7z: the password block returns.
+    screen.mode_select.select.setCurrentIndex(ARCHIVE_MODES.index("combined"))
+    screen.format_select.select.setCurrentIndex(ARCHIVE_FORMATS.index("7z"))
+    screen.encrypt.switch.setChecked(True)
+    screen.encrypt.switch.toggled.emit(True)
+    assert screen.password.isVisibleTo(screen)
+    assert screen.confirm.isVisibleTo(screen)
+    assert screen.show_password.isVisibleTo(screen)
+    assert screen.encrypt_names.isVisibleTo(screen)
+
+    screen.format_select.select.setCurrentIndex(ARCHIVE_FORMATS.index("zip"))
+    assert screen.password.isVisibleTo(screen)
+    assert not screen.encrypt_names.isVisibleTo(screen)
 
 
 def test_live_archive_mode_keeps_the_shared_skeleton(opened_archives):
@@ -1194,18 +1215,16 @@ def test_live_archive_mode_keeps_the_shared_skeleton(opened_archives):
     # and collapses instead of disappearing from the panel.
     assert watcher_screen.contents_group.isVisibleTo(watcher_screen)
     assert watcher_screen.contents_group.header._collapsed
-    # Security is real in live mode now: the toggles enable the password
-    # field rather than sitting dead with a "batch only" tooltip.
-    assert not watcher_screen.encrypt_names.isEnabled()
-    assert watcher_screen.encrypt_names.toolTip() == "Enable encryption"
-    assert not watcher_screen.password_field.isEnabled()
+    # The password block exists only while encryption is on; file-name
+    # encryption joins it only for 7z.
+    assert not watcher_screen.password_field.isVisibleTo(watcher_screen)
+    assert not watcher_screen.encrypt_names.isVisibleTo(watcher_screen)
     watcher_screen.encrypt.switch.setChecked(True)
     watcher_screen.encrypt.switch.toggled.emit(True)
-    assert watcher_screen.password_field.isEnabled()
-    assert not watcher_screen.encrypt_names.isEnabled()
-    assert watcher_screen.encrypt_names.toolTip() == "7z only"
+    assert watcher_screen.password_field.isVisibleTo(watcher_screen)
+    assert not watcher_screen.encrypt_names.isVisibleTo(watcher_screen)
     watcher_screen.format_select.select.setCurrentIndex(ARCHIVE_FORMATS.index("7z"))
-    assert watcher_screen.encrypt_names.isEnabled()
+    assert watcher_screen.encrypt_names.isVisibleTo(watcher_screen)
 
 
 def test_archives_live_mode_opens_the_watcher_in_this_tab(opened_archives):
@@ -1316,8 +1335,9 @@ def test_archives_drafts_survive_a_rebuild(opened_archives):
     assert not rebuilt.hidden_folders.switch.isChecked()
     assert not rebuilt.empty.switch.isChecked()
     assert rebuilt.unique.switch.isChecked() is False
-    assert rebuilt.name.isVisibleTo(rebuilt)
-    assert not rebuilt.name.isEnabled()
+    # Separate mode has no combined archive name to set, so the field is gone
+    # from the form but its draft text survives the rebuild.
+    assert not rebuilt.name.isVisibleTo(rebuilt)
 
 
 def test_archives_selection_and_removal_are_view_state_only(opened_archives):

@@ -81,7 +81,7 @@ class LiveArchiveEngine:
         fmt = str(values.get("archive_format") or "zip")
         encrypting = bool(values.get("archive_encrypt"))
         if fmt not in ("zip", "cbz", "7z"):
-            issues.append(Issue("Choose ZIP, CBZ or 7z.", Severity.ERROR))
+            issues.append(Issue("Choose ZIP, 7z or CBZ.", Severity.ERROR))
         if fmt == "cbz" and (encrypting or values.get("password")):
             issues.append(Issue(
                 "CBZ does not support encryption. Choose ZIP or 7z.", Severity.ERROR))

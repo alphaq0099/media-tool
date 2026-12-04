@@ -287,7 +287,7 @@ def test_archives_plan_and_run(tmp_path):
 def test_archives_validation_rejects_unknown_format(tmp_path):
     engine = load_engine(default_registry().get("archives"))
     issues = engine.validate({"archive_format": "rar"})
-    assert any("ZIP, CBZ or 7z" in issue.message for issue in issues)
+    assert any("ZIP, 7z or CBZ" in issue.message for issue in issues)
 
 
 def test_tool_engines_validate_without_running(tmp_path):

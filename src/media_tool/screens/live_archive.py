@@ -68,8 +68,8 @@ DEFAULTS: dict[str, Any] = {
     "settle_seconds": 2,
 }
 
-FORMATS = ("zip", "cbz", "7z")
-FORMAT_LABELS = ("ZIP", "CBZ — comic", "7z")
+FORMATS = ("zip", "7z", "cbz")
+FORMAT_LABELS = ("ZIP", "7z", "CBZ — comic")
 LEVELS = (0, 1, 6, 9)
 LEVEL_LABELS = ("Store (fastest)", "Fast", "Balanced (normal)", "Maximum (slowest)")
 LEVEL_SHORT = {0: "store", 1: "fast", 6: "balanced", 9: "maximum"}
@@ -600,7 +600,7 @@ class LiveArchiveScreen(QWidget):
         self.after_group = keep
         self.keep_switch = SwitchRow(
             self.theme, "Keep originals",
-            note="Archiving never modifies or deletes a source",
+            note="When off, verified source files move to the Recycle Bin",
             checked=bool(self.settings.get("keep_originals", True)))
         self.keep_switch.switch.toggled.connect(self._keep_changed)
         keep.add(self.keep_switch)
@@ -612,10 +612,6 @@ class LiveArchiveScreen(QWidget):
         keep.add(self.skip_switch, gap=2)
 
         self._sync_security_availability()
-        inspector.finish(
-            f'<b style="color:{self.theme.text_2}">Runs in this tab.</b> '
-            "Each tab watches on its own; start another folder in a new tab."
-        )
         return inspector
 
     # -- settings --------------------------------------------------------
@@ -796,20 +792,25 @@ class LiveArchiveScreen(QWidget):
         return "Required while encryption is on" if encrypting else "Not set"
 
     def _sync_security_availability(self) -> None:
-        """Disable security controls in place, exactly as the batch screen does."""
+        """Show only the security controls the current format and mode read.
+
+        The password block has no meaning until encryption is on, and file-name
+        encryption is 7z-only, so both leave the form instead of sitting there
+        greyed out. The group reflows around what remains.
+        """
         fmt = str(self.settings.get("archive_format") or "zip")
         cbz = fmt == "cbz"
         encrypting = bool(self.settings.get("archive_encrypt")) and not cbz
         cbz_reason = "CBZ readers cannot open encrypted pages"
         set_available(self.encrypt, not cbz, cbz_reason)
-        set_available(self.password_field, encrypting,
-                      cbz_reason if cbz else "Enable encryption")
-        set_available(self.encrypt_names, encrypting and fmt == "7z",
-                      "7z only" if encrypting else (cbz_reason if cbz
-                                                    else "Enable encryption"))
+        self.password_field.setVisible(encrypting)
+        self.password_note.setVisible(encrypting)
+        self.encrypt_names.setVisible(encrypting and fmt == "7z")
         self.security_group.set_available(not cbz, reason=cbz_reason)
         self.password_field.edit.setPlaceholderText(self._password_placeholder())
-        self.password_note.setText(self._password_problem())
+        problem = self._password_problem()
+        self.password_note.setText(problem)
+        self.password_note.setVisible(encrypting and bool(problem))
         self.security_group.set_summary(self._security_summary())
 
     def _security_summary(self) -> str:

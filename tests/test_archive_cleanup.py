@@ -11,13 +11,14 @@ from media_tool.zip_plan import plan_archives, archive_snapshot
 from test_foundation import app, window, wait_until
 
 
-def saved_archive(tmp_path):
+def saved_archive(tmp_path, keep_originals=True):
     folder = tmp_path / "inputs"
     folder.mkdir()
     (folder / "one.txt").write_text("one source")
     (folder / "two.txt").write_text("two source")
     (folder / "excluded.tmp").write_text("excluded source")
-    plan = plan_archives([FileRecord.from_path(folder)], PlanRequest("archives", archive_exclusions="*.tmp"))
+    plan = plan_archives([FileRecord.from_path(folder)], PlanRequest(
+        "archives", archive_exclusions="*.tmp", keep_originals=keep_originals))
     store = Store(tmp_path / "history")
     job = store.enqueue("ZIP", "archives", archive_snapshot(plan))
     execute_job(store, job)
@@ -103,6 +104,20 @@ def test_cleanup_interruption_after_trash_does_not_move_replacement(tmp_path, mo
         cleanup_archive(store, item["id"])
         assert (folder / "one.txt").read_text() == "new unrelated file"
         assert store.item(item["id"])["state"] == "succeeded"
+    finally:
+        store.close()
+
+
+def test_batch_archive_job_removes_originals_after_verification(tmp_path, monkeypatch):
+    trash = fake_trash(tmp_path, monkeypatch)
+    folder, store, job, item = saved_archive(tmp_path, keep_originals=False)
+    try:
+        # execute_job already ran the archive; the enabled option must have
+        # moved the two included files and left the excluded one alone.
+        assert item["state"] == "succeeded", item["message"]
+        assert sorted(p.name for p in trash.iterdir()) == ["one.txt", "two.txt"]
+        assert folder.exists() and (folder / "excluded.tmp").exists()
+        assert "1 moved" not in item["message"] and "2 moved" in item["message"]
     finally:
         store.close()
 

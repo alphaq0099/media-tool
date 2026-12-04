@@ -482,10 +482,6 @@ class AudioScreen(QWidget):
         self.unique.switch.toggled.connect(self._changed)
         output.add(self.unique, gap=2)
 
-        inspector.finish(
-            f'<b style="color:{self.theme.text_2}">Runs in this tab.</b> '
-            "Each tab has its own audio lane — start as many as you need."
-        )
         return inspector
 
     # -- state -----------------------------------------------------------

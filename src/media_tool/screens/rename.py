@@ -321,10 +321,6 @@ class RenameScreen(QWidget):
             "batches can be undone from Results.",
             size=10.5, color=self.theme.text_3, wrap=True), gap=4)
 
-        inspector.finish(
-            f'<b style="color:{self.theme.text_2}">Runs in this tab.</b> '
-            "Each tab has its own rename lane — start as many as you need."
-        )
         return inspector
 
     # -- state -----------------------------------------------------------

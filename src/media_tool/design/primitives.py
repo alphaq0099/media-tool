@@ -211,15 +211,25 @@ class ElidedLabel(QWidget):
         self.setMinimumWidth(0)
 
     def setText(self, text: str) -> None:  # noqa: N802
+        if text == self._text:
+            return
         self._text = text
+        # The label's width follows its text. Without this the layout keeps the
+        # old size hint and a longer summary paints clipped under its neighbour.
+        self.updateGeometry()
         self.update()
 
     def text(self) -> str:
         return self._text
 
     def sizeHint(self) -> QSize:  # noqa: N802
+        # Ask for a few pixels more than the measured text. At 125–200 % DPI
+        # the painter rounds text a little wider than QFontMetrics reports, so
+        # an exact-width label would elide its last letters even when the
+        # layout had room. The slack also leaves a little air before the
+        # group chevron.
         metrics = QFontMetrics(self.font())
-        return QSize(metrics.horizontalAdvance(self._text), metrics.height())
+        return QSize(metrics.horizontalAdvance(self._text) + 6, metrics.height())
 
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)

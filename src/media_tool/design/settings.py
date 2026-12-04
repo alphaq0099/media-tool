@@ -1,9 +1,12 @@
 """The settings inspector's shared layout grammar.
 
-Every engine uses one slot order. A mode change never removes a field: it
-disables the field in place, and a section with nothing applicable collapses
-to its 29 px header. ``FieldSlot`` reserves the height of a 1-of-N control so
-swapping alternatives never pushes the rows below it.
+Every engine uses one slot order. A field whose value is simply ignored by a
+visible choice is disabled in place by :func:`set_available`; a section with
+nothing applicable collapses to its 29 px header. The archive family goes
+further and hides controls the current format or mode cannot read at all, so
+the group reflows instead of carrying dead rows. ``FieldSlot`` reserves the
+height of a 1-of-N control so swapping alternatives never pushes the rows below
+it.
 """
 from __future__ import annotations
 
@@ -127,6 +130,11 @@ class FieldSlot(QWidget):
 
 def set_available(widget: QWidget, available: bool, reason: str = "") -> None:
     """Keep a field mounted while marking it unavailable.
+
+    Use this when the control still belongs to a visible choice but cannot be
+    used yet (a CBZ encrypt toggle, a field waiting for another toggle). Hide
+    the control instead when the current format or mode has no use for it at
+    all; the archive family does that so the group can reflow.
 
     Disabled widgets do not take the layout out, so the panel below stays put.
     The reason travels with the widget as a tooltip and an accessible

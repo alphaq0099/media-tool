@@ -320,10 +320,6 @@ class ImagesScreen(QWidget):
         advanced.add(self.background, gap=2)
         advanced.set_summary("1 option")
 
-        inspector.finish(
-            f'<b style="color:{self.theme.text_2}">Runs in this tab.</b> '
-            "Other tabs keep their own inputs, settings and jobs — start as many as you want."
-        )
         self._mode_changed()
         return inspector
 
