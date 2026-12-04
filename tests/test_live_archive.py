@@ -534,11 +534,48 @@ def test_engine_refuses_encrypted_cbz(tmp_path):
         "archive_level": 0,
         "limit_mb": 0,
         "settle_seconds": 2,
+        "archive_encrypt": True,
         "password": "remembered-handle",
     }
 
     messages = [issue.message for issue in engine.validate(settings)]
     assert any("CBZ does not support encryption" in message for message in messages)
+
+
+def test_engine_requires_a_password_when_encrypting(tmp_path):
+    from media_tool.engines import default_registry
+    from media_tool.engines.builtin.live_archive import LiveArchiveEngine
+
+    record = default_registry().get("live_archive")
+    engine = LiveArchiveEngine(record)
+    watch = tmp_path / "watch"
+    destination = tmp_path / "dest"
+    watch.mkdir()
+    destination.mkdir()
+    settings = {
+        "watch_folder": str(watch),
+        "destination": str(destination),
+        "archive_format": "zip",
+        "archive_level": 0,
+        "limit_mb": 0,
+        "settle_seconds": 2,
+        "archive_encrypt": True,
+    }
+
+    messages = [issue.message for issue in engine.validate(settings)]
+    assert any("Enter an archive password" in message for message in messages)
+
+
+def test_append_ignores_a_password_when_encryption_is_off(tmp_path):
+    from media_tool.engines.builtin.live_archive.append import _password
+    from media_tool.private_values import forget, remember
+
+    token = remember("hunter2")
+    try:
+        assert _password({"archive_encrypt": False, "password": token}) is None
+        assert _password({"archive_encrypt": True, "password": token}) == "hunter2"
+    finally:
+        forget(token)
 
 
 @pytest.fixture(scope="session")
@@ -636,6 +673,8 @@ def test_live_archive_never_persists_the_password(tmp_path, shell):
 
     view = shell.open("live_archive")
     screen = view.pane.screen
+    screen.encrypt.switch.setChecked(True)
+    screen.encrypt.switch.toggled.emit(True)
     screen.password_field.edit.setText("hunter2")
     screen._store_password()
 
@@ -650,4 +689,63 @@ def test_live_archive_never_persists_the_password(tmp_path, shell):
     assert screen.settings["password"] == ""
     with pytest.raises(ValueError):
         resolve(token)
+
+
+def test_live_archive_only_stores_a_password_while_encrypting(tmp_path, shell):
+    from media_tool.private_values import resolve
+
+    view = shell.open("live_archive")
+    screen = view.pane.screen
+    assert not screen.settings.get("archive_encrypt")
+    screen.password_field.edit.setText("ignored")
+    screen._store_password()
+    assert screen.settings.get("password") == ""
+    assert not screen.password_field.isEnabled()
+    assert screen.password_field.toolTip() == "Enable encryption"
+
+    # Turning encryption off again forgets the handle instead of keeping a
+    # secret that no archive will use.
+    screen.encrypt.switch.setChecked(True)
+    screen.encrypt.switch.toggled.emit(True)
+    screen.password_field.edit.setText("kept")
+    screen._store_password()
+    token = screen.settings["password"]
+    assert resolve(token) == "kept"
+    screen.encrypt.switch.setChecked(False)
+    screen.encrypt.switch.toggled.emit(False)
+    assert screen.settings.get("password") == ""
+    with pytest.raises(ValueError):
+        resolve(token)
+
+
+def test_live_archive_refuses_cbz_encryption(tmp_path, shell):
+    view = shell.open("live_archive")
+    screen = view.pane.screen
+    screen.encrypt.switch.setChecked(True)
+    screen.encrypt.switch.toggled.emit(True)
+    screen.password_field.edit.setText("hunter2")
+    screen._store_password()
+    token = screen.settings["password"]
+    assert token
+
+    screen.format_select.select.setCurrentIndex(1)  # CBZ
+    assert not screen.settings.get("archive_encrypt")
+    assert screen.settings.get("password") == ""
+    assert not screen.encrypt.isEnabled()
+    assert screen.encrypt.toolTip() == "CBZ readers cannot open encrypted pages"
+    assert not screen.password_field.isEnabled()
+
+
+def test_live_archive_password_migrates_with_encryption(tmp_path, shell):
+    from media_tool.private_values import remember
+
+    view = shell.open("live_archive")
+    token = remember("hunter2")
+    view.state.settings["_live_password_token"] = token
+    view.state.settings["password"] = token
+    view.rebuild_pane()
+    screen = view.pane.screen
+    assert screen.settings.get("archive_encrypt")
+    assert screen.encrypt.switch.isChecked()
+    assert screen.password_field.isEnabled()
 

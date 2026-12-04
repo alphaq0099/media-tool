@@ -60,6 +60,8 @@ DEFAULTS: dict[str, Any] = {
     "archive_format": "zip",
     "archive_level": 0,
     "limit_mb": 0,
+    "archive_encrypt": False,
+    "archive_encrypt_names": True,
     "password": "",
     "keep_originals": True,
     "skip_existing": True,
@@ -112,6 +114,10 @@ class LiveArchiveScreen(QWidget):
         self.settings.update({key: value for key, value in self.session.settings.items()
                               if key in DEFAULTS or key == "_live_password_token"})
         self._password_token = str(self.session.settings.get("_live_password_token", ""))
+        # Before the Security controls were real, a stored password implied
+        # encryption. Keep those tabs encrypting after the upgrade.
+        if self._password_token and "archive_encrypt" not in self.session.settings:
+            self.settings["archive_encrypt"] = True
         self._feed_signature: tuple = ()
         self._archives_signature: tuple = ()
         self._state = "stopped"
@@ -543,25 +549,29 @@ class LiveArchiveScreen(QWidget):
 
         security = inspector.add_group("Security")
         self.security_group = security
+        self.encrypt = SwitchRow(
+            self.theme, "Encrypt archive",
+            note="ZIP and 7z only; CBZ readers cannot open encrypted pages",
+            checked=bool(self.settings.get("archive_encrypt", False)))
+        self.encrypt.switch.toggled.connect(self._encrypt_changed)
+        security.add(self.encrypt)
+
         self.password_field = TextField(self.theme, "Password", value="", mono=True)
         self.password_field.edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.password_field.edit.setPlaceholderText(
-            "Saved for this session" if self._password_token else "Not set")
+        self.password_field.edit.setPlaceholderText(self._password_placeholder())
         self.password_field.edit.editingFinished.connect(self._store_password)
         security.add(self.password_field)
         self.password_note = label("", size=10.5, color=self.theme.warn, wrap=True)
+        self.password_note.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse)
         security.add(self.password_note)
 
         self.encrypt_names = SwitchRow(
             self.theme, "Encrypt file names",
-            note="Batch archives only", checked=False)
-        set_available(self.encrypt_names, False, "Batch archives only")
-        security.add(self.encrypt_names)
-        self.encrypt = SwitchRow(
-            self.theme, "Encrypt archive",
-            note="Batch archives only", checked=False)
-        set_available(self.encrypt, False, "Batch archives only")
-        security.add(self.encrypt, gap=2)
+            note="7z only; names are visible in encrypted ZIP files",
+            checked=bool(self.settings.get("archive_encrypt_names", True)))
+        self.encrypt_names.switch.toggled.connect(self._encrypt_names_changed)
+        security.add(self.encrypt_names, gap=2)
 
         output = inspector.add_group("Output")
         self.output_group = output
@@ -601,6 +611,7 @@ class LiveArchiveScreen(QWidget):
         self.skip_switch.switch.toggled.connect(self._skip_changed)
         keep.add(self.skip_switch, gap=2)
 
+        self._sync_security_availability()
         inspector.finish(
             f'<b style="color:{self.theme.text_2}">Runs in this tab.</b> '
             "Each tab watches on its own; start another folder in a new tab."
@@ -695,9 +706,25 @@ class LiveArchiveScreen(QWidget):
         self.settings["archive_format"] = FORMATS[
             max(0, min(len(FORMATS) - 1, self.format_select.select.currentIndex()))]
         if self.settings["archive_format"] == "cbz":
-            self.settings["password"] = ""
-            self._password_token = ""
-            self.password_field.edit.clear()
+            self.settings["archive_encrypt"] = False
+            self.encrypt.switch.blockSignals(True)
+            try:
+                self.encrypt.switch.setChecked(False)
+            finally:
+                self.encrypt.switch.blockSignals(False)
+            self._forget_password()
+        self._sync_security_availability()
+        self._remember()
+
+    def _encrypt_changed(self, checked: bool) -> None:
+        self.settings["archive_encrypt"] = bool(checked)
+        if not checked:
+            self._forget_password()
+        self._sync_security_availability()
+        self._remember()
+
+    def _encrypt_names_changed(self, checked: bool) -> None:
+        self.settings["archive_encrypt_names"] = bool(checked)
         self._remember()
 
     def _level_changed(self, *_args) -> None:
@@ -728,6 +755,10 @@ class LiveArchiveScreen(QWidget):
         self._remember()
 
     def _store_password(self) -> None:
+        if not self.settings.get("archive_encrypt"):
+            return
+        if self.settings.get("archive_format") == "cbz":
+            return
         text = self.password_field.edit.text()
         if not text:
             return
@@ -743,13 +774,57 @@ class LiveArchiveScreen(QWidget):
         self._password_token = token
         self.settings["password"] = token
         self.password_field.edit.clear()
-        self.password_field.edit.setPlaceholderText("Saved for this session")
+        self.password_field.edit.setPlaceholderText(self._password_placeholder())
+        self._sync_security_availability()
         self._remember()
 
+    def _forget_password(self) -> None:
+        for token in (self._password_token,
+                      str(self.settings.get("password") or "")):
+            if token:
+                forget(token)
+        self._password_token = ""
+        self.settings["password"] = ""
+        if hasattr(self, "password_field"):
+            self.password_field.edit.clear()
+            self.password_field.edit.setPlaceholderText(self._password_placeholder())
+
+    def _password_placeholder(self) -> str:
+        if self._password_token:
+            return "Saved for this session"
+        encrypting = bool(self.settings.get("archive_encrypt"))
+        return "Required while encryption is on" if encrypting else "Not set"
+
+    def _sync_security_availability(self) -> None:
+        """Disable security controls in place, exactly as the batch screen does."""
+        fmt = str(self.settings.get("archive_format") or "zip")
+        cbz = fmt == "cbz"
+        encrypting = bool(self.settings.get("archive_encrypt")) and not cbz
+        cbz_reason = "CBZ readers cannot open encrypted pages"
+        set_available(self.encrypt, not cbz, cbz_reason)
+        set_available(self.password_field, encrypting,
+                      cbz_reason if cbz else "Enable encryption")
+        set_available(self.encrypt_names, encrypting and fmt == "7z",
+                      "7z only" if encrypting else (cbz_reason if cbz
+                                                    else "Enable encryption"))
+        self.security_group.set_available(not cbz, reason=cbz_reason)
+        self.password_field.edit.setPlaceholderText(self._password_placeholder())
+        self.password_note.setText(self._password_problem())
+        self.security_group.set_summary(self._security_summary())
+
+    def _security_summary(self) -> str:
+        if not self.settings.get("archive_encrypt"):
+            return "Off"
+        return "On · AES-256" if self._password_token else "Needs password"
+
     def _password_problem(self) -> str:
+        if not self.settings.get("archive_encrypt"):
+            return ""
+        if self.settings.get("archive_format") == "cbz":
+            return "CBZ readers cannot open encrypted pages. Choose ZIP or 7z."
         token = str(self.settings.get("password") or "")
         if not token:
-            return ""
+            return "Enter an archive password to encrypt this archive."
         try:
             resolve(token)
         except ValueError:
@@ -944,7 +1019,9 @@ class LiveArchiveScreen(QWidget):
         self.current_tag.setProperty("active", watching)
         self._retint(self.current_tag)
         self.detail_password.setText(
-            "AES-256 · enabled" if self.settings.get("password") else "not set")
+            "AES-256 · enabled"
+            if self.settings.get("archive_encrypt") and self.settings.get("password")
+            else "not set")
         self.detail_format.setText(f"{fmt.upper()} · {level}")
         self.detail_originals.setText(
             "kept after verify" if self.settings.get("keep_originals", True)
@@ -973,8 +1050,7 @@ class LiveArchiveScreen(QWidget):
         self.archive_group.set_summary(f"{fmt} · Live")
         self.compression_group.set_summary(
             f"{level_label.split(' (')[0]} · {limit} MB")
-        self.security_group.set_summary(
-            "Session password" if self._password_token else "Not set")
+        self.security_group.set_summary(self._security_summary())
         self.output_group.set_summary(destination.name or "Archives subfolder")
         self.after_group.set_summary(
             "Keep originals" if self.settings.get("keep_originals", True)

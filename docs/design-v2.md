@@ -893,8 +893,11 @@ Rules the code enforces:
   a batch mode returns to that Archives session and applies the mode there, so the dropdown is
   never missing after the door.
 - The password is only a `private_values` handle in the session; it is resolved to a 7z token
-  while writing and forgotten in a `finally`.
-- Validation refuses the watched folder itself as the destination and an encrypted CBZ. A
+  while writing and forgotten in a `finally`. Live Archive's Security section is real, not a
+  batch-only placeholder: `Encrypt archive` enables the password field, `Encrypt file names`
+  follows the 7z rule, and turning encryption off (or switching to CBZ) forgets the handle.
+- Validation refuses the watched folder itself as the destination, an encrypted CBZ, and
+  `Encrypt archive` with no password. A
   destination *below* the watched folder is allowed: the watcher only looks at files directly in
   the watched folder, so archives written into a subfolder never feed back in. Choosing the watched
   folder in the inspector redirects the destination to an `Archives` subfolder instead of refusing
@@ -939,10 +942,11 @@ previews (`prototypes/settings-skeleton/`).
 
 ## 10. Testing
 
-- Existing pytest suite must stay green at every milestone. Last run: 1261 passed, 7 skipped
-  (32:11 on Windows). The settings-skeleton pass added slot/FieldSlot/collapse/scroll unit tests,
+- Existing pytest suite must stay green at every milestone. Last run: 1266 passed, 7 skipped
+  (34:05 on Windows). The settings-skeleton pass added slot/FieldSlot/collapse/scroll unit tests,
   Archive/Live header parity, a disabled-in-place audit and a summary-on-every-group check on top
-  of the 1252 from M5. M5 added 22 watcher tests plus the Archives Mode door test on top of the
+  of the 1252 from M5. The Live Archive encryption controls added validation and append tests on
+  top of that. M5 added 22 watcher tests plus the Archives Mode door test on top of the
   effective 1224 at M4. The M4 run added 20 tests; the store-path bridge case and the
   manager root case were added after collection and pass with the rest (effective 1224). M3
   closed at 1202 (including one timing assertion that passed on its own); M2 was 1128.

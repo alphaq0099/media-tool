@@ -59,6 +59,8 @@ def _unique(name: str, used: set[str]) -> str:
 
 
 def _password(settings: Mapping[str, Any]) -> str | None:
+    if not settings.get("archive_encrypt"):
+        return None
     handle = str(settings.get("password") or "")
     if not handle:
         return None
@@ -227,7 +229,8 @@ def _append_seven(sources: Sequence[Path], settings: Mapping[str, Any],
     fmt = str(settings.get("archive_format") or "zip").casefold()
     level = int(settings.get("archive_level", 0) or 0)
     password = _password(settings)
-    encrypt_names = bool(settings.get("password")) and fmt == "7z"
+    encrypt_names = (password is not None and fmt == "7z"
+                     and bool(settings.get("archive_encrypt_names", True)))
     existing = target.is_file()
     before: dict[str, tuple[int, str]] = {}
     if existing:
@@ -325,7 +328,8 @@ def append_archive(sources: Sequence[Path], settings: Mapping[str, Any],
     _free_space(destination, old_size + 2 * sizes + 16 * 1024**2)
     temp = destination / f".{name}.{uuid.uuid4().hex}.part"
     fmt = str(settings.get("archive_format") or "zip").casefold()
-    encrypted = bool(settings.get("password"))
+    encrypted = (bool(settings.get("archive_encrypt"))
+                 and bool(settings.get("password")))
     try:
         if fmt in ("zip", "cbz") and not encrypted:
             _append_zip(batch, settings, target, temp, cancelled, progress)

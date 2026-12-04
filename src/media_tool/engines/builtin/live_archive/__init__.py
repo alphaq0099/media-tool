@@ -79,12 +79,16 @@ class LiveArchiveEngine:
                 Severity.ERROR))
 
         fmt = str(values.get("archive_format") or "zip")
+        encrypting = bool(values.get("archive_encrypt"))
         if fmt not in ("zip", "cbz", "7z"):
             issues.append(Issue("Choose ZIP, CBZ or 7z.", Severity.ERROR))
-        if fmt == "cbz" and values.get("password"):
+        if fmt == "cbz" and (encrypting or values.get("password")):
             issues.append(Issue(
                 "CBZ does not support encryption. Choose ZIP or 7z.", Severity.ERROR))
-        if fmt == "7z" or values.get("password"):
+        if encrypting and not values.get("password"):
+            issues.append(Issue(
+                "Enter an archive password before watching.", Severity.ERROR))
+        if fmt == "7z" or encrypting or values.get("password"):
             from ....tool_paths import resolve_tool
 
             if resolve_tool("7z") is None:

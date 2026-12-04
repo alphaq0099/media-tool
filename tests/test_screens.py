@@ -1194,8 +1194,18 @@ def test_live_archive_mode_keeps_the_shared_skeleton(opened_archives):
     # and collapses instead of disappearing from the panel.
     assert watcher_screen.contents_group.isVisibleTo(watcher_screen)
     assert watcher_screen.contents_group.header._collapsed
+    # Security is real in live mode now: the toggles enable the password
+    # field rather than sitting dead with a "batch only" tooltip.
     assert not watcher_screen.encrypt_names.isEnabled()
-    assert watcher_screen.encrypt_names.toolTip() == "Batch archives only"
+    assert watcher_screen.encrypt_names.toolTip() == "Enable encryption"
+    assert not watcher_screen.password_field.isEnabled()
+    watcher_screen.encrypt.switch.setChecked(True)
+    watcher_screen.encrypt.switch.toggled.emit(True)
+    assert watcher_screen.password_field.isEnabled()
+    assert not watcher_screen.encrypt_names.isEnabled()
+    assert watcher_screen.encrypt_names.toolTip() == "7z only"
+    watcher_screen.format_select.select.setCurrentIndex(ARCHIVE_FORMATS.index("7z"))
+    assert watcher_screen.encrypt_names.isEnabled()
 
 
 def test_archives_live_mode_opens_the_watcher_in_this_tab(opened_archives):

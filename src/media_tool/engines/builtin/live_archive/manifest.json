@@ -16,6 +16,8 @@
     "archive_format": {"type": "choice", "options": ["zip", "cbz", "7z"], "default": "zip"},
     "archive_level": {"type": "number", "default": 0, "min": 0, "max": 9},
     "limit_mb": {"type": "number", "default": 0, "min": 0, "max": 1000000, "help": "Roll the archive when it reaches this size. 0 means one archive per settled batch."},
+    "archive_encrypt": {"type": "boolean", "default": false, "help": "Encrypt every archive this tab writes. ZIP and 7z only."},
+    "archive_encrypt_names": {"type": "boolean", "default": true, "help": "7z only; encrypted ZIP keeps file names readable."},
     "password": {"type": "password", "secret": true},
     "keep_originals": {"type": "boolean", "default": true},
     "skip_existing": {"type": "boolean", "default": true},
