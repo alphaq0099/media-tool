@@ -1158,14 +1158,19 @@ def test_archive_family_shares_the_same_seven_headers(opened_archives):
         return [group.header.findChild(QLabel, "GroupTitle").text()
                 for group in groups if isinstance(group, Group)]
 
-    # Batch inputs live in the canvas, so its Source group is gone; the batch
-    # "After archiving" group was empty and is gone too. Live keeps both
-    # because it really watches a folder and really decides what to keep.
-    batch = ["Archive", "Contents", "Compression", "Security", "Output"]
-    live = ["Source", "Archive", "Contents", "Compression", "Security",
-            "Output", "After archiving"]
+    # The panel Source group is the canvas drop-zone now; Contents moved to
+    # the bottom, after Output, because it qualifies the finished archive.
+    batch = ["Source", "Archive", "Compression", "Security", "Output", "Contents"]
+    live = ["Source", "Archive", "Compression", "Security", "Output",
+            "After archiving", "Contents"]
     assert titles(screen) == batch
     assert titles(watcher_screen) == live
+    assert screen.source_group is not None
+    assert screen.drop_zone.isVisibleTo(screen)
+    assert titles(screen).index("Contents") > titles(screen).index("Output")
+    margins = screen.table.layout().contentsMargins()
+    assert (margins.left(), margins.top(), margins.right(), margins.bottom()) == (
+        10, 10, 10, 10)
 
 
 def test_archive_form_hides_only_what_the_format_cannot_read(opened_archives):

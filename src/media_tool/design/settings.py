@@ -28,7 +28,8 @@ class Slot(IntEnum):
     SECURITY = 4
     OUTPUT = 5
     AFTER = 6
-    ADVANCED = 7
+    CONTENTS = 7
+    ADVANCED = 8
 
 
 SLOT_ORDER: tuple[Slot, ...] = tuple(Slot)
@@ -55,7 +56,7 @@ _TITLE_SLOTS: dict[str, Slot] = {
     "levels": Slot.OPTIONS,
     "tags": Slot.OPTIONS,
     "metadata": Slot.OPTIONS,
-    "contents": Slot.OPTIONS,
+    "contents": Slot.CONTENTS,
     "compression": Slot.OPTIONS,
     "optimize": Slot.OPTIONS,
     "ocr": Slot.OPTIONS,

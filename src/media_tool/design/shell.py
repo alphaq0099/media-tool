@@ -583,12 +583,29 @@ class Rail(QFrame):
 
 # --------------------------------------------------------------------------- drop zone
 class DropZone(QFrame):
-    def __init__(self, theme: Theme, title: str, subtitle: str, actions: Sequence[QWidget]):
+    def __init__(
+        self,
+        theme: Theme,
+        title: str,
+        subtitle: str,
+        actions: Sequence[QWidget],
+        *,
+        stacked: bool = False,
+    ):
         super().__init__()
         self.theme = theme
         self._hover = False
-        self.setFixedHeight(SIZES["dropzone"])
+        self._stacked = stacked
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        if stacked:
+            self._build_stacked(title, subtitle, actions)
+        else:
+            self._build_row(title, subtitle, actions)
+
+    def _build_row(
+        self, title: str, subtitle: str, actions: Sequence[QWidget]
+    ) -> None:
+        self.setFixedHeight(SIZES["dropzone"])
         row = QHBoxLayout(self)
         row.setContentsMargins(16, 16, 16, 16)
         row.setSpacing(14)
@@ -600,15 +617,15 @@ class DropZone(QFrame):
         self._icon_box = icon_box
         icon_layout = QVBoxLayout(icon_box)
         icon_layout.setContentsMargins(0, 0, 0, 0)
-        self._icon = icons_pixmap_label(theme, "upload", 20, theme.accent)
+        self._icon = icons_pixmap_label(self.theme, "upload", 20, self.theme.accent)
         icon_layout.addWidget(self._icon, 0, Qt.AlignmentFlag.AlignCenter)
         row.addWidget(icon_box)
 
         text = QVBoxLayout()
         text.setContentsMargins(0, 0, 0, 0)
         text.setSpacing(2)
-        text.addWidget(label(title, size=13, weight=600, name="DzTitle", color=theme.text))
-        self._subtitle = label(subtitle, size=11.5, name="DzSub", color=theme.text_3)
+        text.addWidget(label(title, size=13, weight=600, name="DzTitle", color=self.theme.text))
+        self._subtitle = label(subtitle, size=11.5, name="DzSub", color=self.theme.text_3)
         text.addWidget(self._subtitle)
         row.addLayout(text)
         row.addStretch(1)
@@ -620,8 +637,63 @@ class DropZone(QFrame):
             action_row.addWidget(widget)
         row.addLayout(action_row)
 
+    def _build_stacked(
+        self, title: str, subtitle: str, actions: Sequence[QWidget]
+    ) -> None:
+        """A compact vertical card for the narrow inspector column."""
+        self.setFixedHeight(SIZES["dropzone_stacked"])
+        column = QVBoxLayout(self)
+        column.setContentsMargins(12, 12, 12, 12)
+        column.setSpacing(8)
+        self._row = column
+
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(9)
+        icon_box = QFrame()
+        icon_box.setObjectName("DzIcon")
+        icon_box.setFixedSize(30, 30)
+        self._icon_box = icon_box
+        icon_layout = QVBoxLayout(icon_box)
+        icon_layout.setContentsMargins(0, 0, 0, 0)
+        self._icon = icons_pixmap_label(self.theme, "upload", 16, self.theme.accent)
+        icon_layout.addWidget(self._icon, 0, Qt.AlignmentFlag.AlignCenter)
+        top.addWidget(icon_box, 0, Qt.AlignmentFlag.AlignTop)
+
+        text = QVBoxLayout()
+        text.setContentsMargins(0, 0, 0, 0)
+        text.setSpacing(2)
+        text.addWidget(
+            label(title, size=12, weight=600, name="DzTitle",
+                  color=self.theme.text, wrap=True)
+        )
+        self._subtitle = label(
+            subtitle, size=10.5, name="DzSub", color=self.theme.text_3, wrap=True)
+        text.addWidget(self._subtitle)
+        top.addLayout(text, 1)
+        column.addLayout(top)
+
+        action_row = QHBoxLayout()
+        action_row.setContentsMargins(0, 0, 0, 0)
+        action_row.setSpacing(8)
+        action_row.addStretch(1)
+        for widget in actions:
+            action_row.addWidget(widget)
+        column.addLayout(action_row)
+
     def set_compact(self, compact: bool) -> None:
         """Short windows use the prototype's max-height:800px spacing."""
+        if self._stacked:
+            self.setFixedHeight(
+                SIZES["dropzone_stacked_compact" if compact else "dropzone_stacked"])
+            margin = 10 if compact else 12
+            self._row.setContentsMargins(margin, margin, margin, margin)
+            side = 26 if compact else 30
+            self._icon_box.setFixedSize(side, side)
+            glyph = 14 if compact else 16
+            self._icon.setPixmap(icons.pixmap("upload", self.theme.accent, glyph))
+            self._icon.setFixedSize(glyph, glyph)
+            return
         self.setFixedHeight(SIZES["dropzone_compact" if compact else "dropzone"])
         margin = 11 if compact else 16
         self._row.setContentsMargins(14, margin, 14, margin)
@@ -776,14 +848,21 @@ class FileRow(QWidget):
 
 
 class FileTable(QFrame):
-    def __init__(self, theme: Theme, columns: Sequence[str], rows: Sequence[dict]):
+    def __init__(
+        self,
+        theme: Theme,
+        columns: Sequence[str],
+        rows: Sequence[dict],
+        *,
+        padding: int = 0,
+    ):
         super().__init__()
         self.theme = theme
         self.columns = tuple(columns)
         self._rows: list[FileRow] = []
         self.setObjectName("TableCard")
         column = QVBoxLayout(self)
-        column.setContentsMargins(0, 0, 0, 0)
+        column.setContentsMargins(padding, padding, padding, padding)
         column.setSpacing(0)
 
         header = QWidget()
@@ -1067,7 +1146,7 @@ class Inspector(QFrame):
             raise ValueError(
                 f"{title!r} ({rank.name}) cannot follow a {previous} group; "
                 "keep Task, Source, Format, Options, Security, Output, After, "
-                "Advanced in that order")
+                "Contents, Advanced in that order")
         self._slot_cursor = int(rank)
         group = Group(self.theme, title, collapsed=collapsed)
         group.slot = rank

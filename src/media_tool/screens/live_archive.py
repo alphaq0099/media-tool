@@ -512,13 +512,6 @@ class LiveArchiveScreen(QWidget):
         self.format_select.select.currentIndexChanged.connect(self._format_changed)
         archive.add(self.format_select)
 
-        contents = inspector.add_group("Contents")
-        self.contents_group = contents
-        contents.add(label(
-            "Only settled files that arrive while watching are added.",
-            size=10.5, color=self.theme.text_3, wrap=True))
-        contents.set_available(False, reason="Only settled files are added")
-
         compression = inspector.add_group("Compression")
         self.compression_group = compression
         level = int(self.settings.get("archive_level", 0) or 0)
@@ -610,6 +603,15 @@ class LiveArchiveScreen(QWidget):
             checked=bool(self.settings.get("skip_existing", True)))
         self.skip_switch.switch.toggled.connect(self._skip_changed)
         keep.add(self.skip_switch, gap=2)
+
+        # Mirrors batch Archives: content rules sit at the bottom, after the
+        # output and retention choices they qualify.
+        contents = inspector.add_group("Contents")
+        self.contents_group = contents
+        contents.add(label(
+            "Only settled files that arrive while watching are added.",
+            size=10.5, color=self.theme.text_3, wrap=True))
+        contents.set_available(False, reason="Only settled files are added")
 
         self._sync_security_availability()
         return inspector

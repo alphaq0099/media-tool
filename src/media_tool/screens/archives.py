@@ -179,23 +179,6 @@ class ArchivesScreen(QWidget):
         column.setContentsMargins(16, 14, 16, 0)
         column.setSpacing(10)
 
-        self.drop_zone = DropZone(
-            self.theme,
-            "Drop files or folders to archive",
-            "or browse — folders are archived whole · files keep their paths",
-            (
-                Button(self.theme, "Add files", icon="plus"),
-                IconButton(self.theme, "folder", box=32, tooltip="Add folder"),
-            ),
-        )
-        add_button = self.drop_zone.findChildren(Button)
-        if add_button:
-            add_button[0].clicked.connect(self.add_files)
-        folder_button = self.drop_zone.findChildren(IconButton)
-        if folder_button:
-            folder_button[0].clicked.connect(self.add_folder)
-        column.addWidget(self.drop_zone)
-
         list_head = QWidget()
         head_row = QHBoxLayout(list_head)
         head_row.setContentsMargins(0, 0, 0, 0)
@@ -216,7 +199,8 @@ class ArchivesScreen(QWidget):
         list_head.setFixedHeight(30)
         column.addWidget(list_head)
 
-        self.table = FileTable(self.theme, ("File", "Size", "Contents"), ())
+        self.table = FileTable(self.theme, ("File", "Size", "Contents"), (),
+                               padding=10)
         column.addWidget(self.table, 1)
         return canvas
 
@@ -224,9 +208,29 @@ class ArchivesScreen(QWidget):
         inspector = Inspector(self.theme)
         inspector.reset_button.clicked.connect(self.reset)
 
-        # Batch Archives chooses inputs in the canvas; a Source group there was
-        # a duplicate. Live Archive keeps a real Source group for the watched
-        # folder. Both still share the Archive → … slots in the same order.
+        # The canvas drop-zone now lives in the panel as the Source control.
+        # Live Archive keeps its own Source ("Watch folder") group because it
+        # watches one folder; both share the same slot order.
+        source = inspector.add_group("Source")
+        self.source_group = source
+        self.drop_zone = DropZone(
+            self.theme,
+            "Drop files or folders to archive",
+            "or browse — folders are archived whole · files keep their paths",
+            (
+                Button(self.theme, "Add files", icon="plus", small=True),
+                IconButton(self.theme, "folder", box=30, tooltip="Add folder"),
+            ),
+            stacked=True,
+        )
+        add_button = self.drop_zone.findChildren(Button)
+        if add_button:
+            add_button[0].clicked.connect(self.add_files)
+        folder_button = self.drop_zone.findChildren(IconButton)
+        if folder_button:
+            folder_button[0].clicked.connect(self.add_folder)
+        source.add(self.drop_zone, gap=0)
+
         archive = inspector.add_group("Archive")
         self.archive_group = archive
         mode = str(self.settings.get("archive_mode", "combined"))
@@ -255,48 +259,6 @@ class ArchivesScreen(QWidget):
             "or choose an unencrypted ZIP or CBZ.",
             size=10.5, color=self.theme.warn, wrap=True)
         archive.add(self.dependency_note, gap=2)
-
-        contents = inspector.add_group("Contents")
-        self.contents_group = contents
-        self.hidden = SwitchRow(
-            self.theme, "Include hidden files",
-            checked=bool(self.settings.get("archive_hidden", True)))
-        self.hidden.switch.toggled.connect(self._changed)
-        contents.add(self.hidden)
-
-        self.hidden_folders = SwitchRow(
-            self.theme, "Include hidden folders",
-            note="Applies while a selected folder is walked",
-            checked=bool(self.settings.get("archive_hidden_folders", True)))
-        self.hidden_folders.switch.toggled.connect(self._changed)
-        contents.add(self.hidden_folders)
-
-        self.empty = SwitchRow(
-            self.theme, "Include empty folders",
-            checked=bool(self.settings.get("archive_empty_dirs", True)))
-        self.empty.switch.toggled.connect(self._changed)
-        contents.add(self.empty)
-
-        self.exclusions = TextField(
-            self.theme, "Exclude patterns",
-            value=str(self.settings.get("archive_exclusions", "")), mono=True)
-        self.exclusions.edit.setPlaceholderText("*.tmp; cache; build/*")
-        self.exclusions.edit.textChanged.connect(self._changed)
-        contents.add(self.exclusions)
-        contents.add(label(
-            "Separate patterns with semicolons. They match names or relative "
-            "paths at any depth and are case-insensitive.",
-            size=10.5, color=self.theme.text_3, wrap=True))
-
-        # CBZ-only, so it is hidden rather than disabled for ZIP/7z. A format
-        # change is deliberate; the short reflow is less confusing than an
-        # unusable switch sitting in the form.
-        self.number_pages = SwitchRow(
-            self.theme, "Number pages (0001, 0002…)",
-            note="CBZ readers show pages in filename order",
-            checked=bool(self.settings.get("archive_number_pages", True)))
-        self.number_pages.switch.toggled.connect(self._changed)
-        contents.add(self.number_pages, gap=2)
 
         compression = inspector.add_group("Compression")
         self.compression_group = compression
@@ -374,6 +336,49 @@ class ArchivesScreen(QWidget):
             checked=str(self.settings.get("collision", "unique")) == "unique")
         self.unique.switch.toggled.connect(self._changed)
         output.add(self.unique, gap=2)
+
+        # The Contents rules sit below Output per review feedback: they are
+        # archive housekeeping, not another format control. CBZ-only Number
+        # pages is hidden rather than disabled for ZIP/7z; a format change is
+        # deliberate, and the short reflow is less confusing than a dead switch.
+        contents = inspector.add_group("Contents")
+        self.contents_group = contents
+        self.hidden = SwitchRow(
+            self.theme, "Include hidden files",
+            checked=bool(self.settings.get("archive_hidden", True)))
+        self.hidden.switch.toggled.connect(self._changed)
+        contents.add(self.hidden)
+
+        self.hidden_folders = SwitchRow(
+            self.theme, "Include hidden folders",
+            note="Applies while a selected folder is walked",
+            checked=bool(self.settings.get("archive_hidden_folders", True)))
+        self.hidden_folders.switch.toggled.connect(self._changed)
+        contents.add(self.hidden_folders)
+
+        self.empty = SwitchRow(
+            self.theme, "Include empty folders",
+            checked=bool(self.settings.get("archive_empty_dirs", True)))
+        self.empty.switch.toggled.connect(self._changed)
+        contents.add(self.empty)
+
+        self.exclusions = TextField(
+            self.theme, "Exclude patterns",
+            value=str(self.settings.get("archive_exclusions", "")), mono=True)
+        self.exclusions.edit.setPlaceholderText("*.tmp; cache; build/*")
+        self.exclusions.edit.textChanged.connect(self._changed)
+        contents.add(self.exclusions)
+        contents.add(label(
+            "Separate patterns with semicolons. They match names or relative "
+            "paths at any depth and are case-insensitive.",
+            size=10.5, color=self.theme.text_3, wrap=True))
+
+        self.number_pages = SwitchRow(
+            self.theme, "Number pages (0001, 0002…)",
+            note="CBZ readers show pages in filename order",
+            checked=bool(self.settings.get("archive_number_pages", True)))
+        self.number_pages.switch.toggled.connect(self._changed)
+        contents.add(self.number_pages, gap=2)
 
         return inspector
 
@@ -704,6 +709,9 @@ class ArchivesScreen(QWidget):
         else:
             bytes_text = readable_size(total)
         self.files_chip.set_values(f"{len(paths)} inputs", bytes_text)
+        self.source_group.set_summary(
+            "Add files or folders" if not paths else
+            f"{len(paths)} input{'s' if len(paths) != 1 else ''}")
         self.selected_chip.set_values(num=str(len(self._selected)))
         if issues:
             self.attention_label.setText(f"{issues} need attention")

@@ -915,17 +915,19 @@ after review so that a control the current choice cannot read leaves the form in
 there dead.
 
 - **One slot order**: `Task → Source → Format → Options → Security → Output → After →
-  Advanced`. `design/settings.py` maps each group title to its slot, and `Inspector.add_group`
-  raises if a later slot follows an earlier one, so a new screen cannot drift. A screen may skip
-  a slot; it may never reorder one.
+  Contents → Advanced`. `design/settings.py` maps each group title to its slot, and
+  `Inspector.add_group` raises if a later slot follows an earlier one, so a new screen cannot
+  drift. A screen may skip a slot; it may never reorder one. `Contents` is the archive family's
+  post-output housekeeping slot, so its hidden/empty/exclude rules sit below `Output`.
 - **Hide what cannot apply, then reflow (archive family).** A field the current format or mode
   does not read is hidden, and the group closes the gap: `Number pages` exists only for CBZ, the
   password/confirm/show block only while `Encrypt archive` is on, `Encrypt file names` only for
-  an encrypted 7z, and the batch `Archive name` only in one-archive mode. Batch Archives also
-  dropped its `Source` group (inputs are selected in the canvas) and its empty `After archiving`
-  group. A dependent control that stays visible is still disabled in place with a reason
-  (`design/settings.set_available`), and a section with nothing applicable collapses to its 29 px
-  header — that is why `Security` collapses for CBZ rather than disappearing.
+  an encrypted 7z, and the batch `Archive name` only in one-archive mode. The batch panel's
+  `Source` group is the canvas drop-zone moved into the inspector (a stacked 136 px card); the
+  canvas keeps only the inputs list and table. A dependent control that stays visible is still
+  disabled in place with a reason (`design/settings.set_available`), and a section with nothing
+  applicable collapses to its 29 px header — that is why `Security` collapses for CBZ rather than
+  disappearing.
 - **1-of-N controls reserve one slot.** `FieldSlot` holds every alternative and keeps the tallest
   height, so swapping Fit within ↔ Scale, CRF ↔ preset ↔ target size, quality ↔ bitrate or trim ↔
   split never moves the rows below. Images, Video and Audio use it. The archive family hides
@@ -939,10 +941,12 @@ there dead.
   text changes, so a longer summary grows instead of staying clipped under the chevron. The old
   pinned "runs in this tab" note was removed from every engine.
 - **Shared archive slots, not identical headers.** Batch Archives mounts
-  `Archive → Contents → Compression → Security → Output`; Live Archive keeps the real
-  `Source` ("Watch folder") and `After archiving` groups, so it mounts
-  `Source, Archive, Contents, Compression, Security, Output, After archiving`. Both still use the
-  same slot order, and selecting Live changes the canvas and field availability, not the grammar.
+  `Source → Archive → Compression → Security → Output → Contents`; its `Source` is the stacked
+  drop-zone card. Live Archive keeps the real `Watch folder` `Source` and `After archiving`
+  groups, so it mounts `Source, Archive, Compression, Security, Output, After archiving,
+  Contents`. Both still use the same slot order, and selecting Live changes the canvas and field
+  availability, not the grammar. The inputs table is inset 10 px inside its `TableCard` on all
+  four sides.
 - **Archive format order is `ZIP, 7z, CBZ`** in both engines and their manifests. CBZ stays last
   because it is the specialised comic target.
 - **Originals are a real choice.** Batch Archives replaces the decorative `Keep originals` switch
@@ -960,8 +964,11 @@ there dead.
 
 ## 10. Testing
 
-- Existing pytest suite must stay green at every milestone. Last run: 1268 passed, 7 skipped
-  (39:57 on Windows). The archive-review pass added the hide/reflow checks, the group-summary
+- Existing pytest suite must stay green at every milestone. Last run: 1268 effective passes, 7
+  skipped (41:19 on Windows); one timing-sensitive queue-completion visibility check failed
+  under full-suite load and passed on rerun. The archive-layout pass moved the Source drop-zone
+  into the panel, put Contents after Output, and added the table-card padding check. The
+  archive-review pass added the hide/reflow checks, the group-summary
   geometry test and the automatic post-verify cleanup test on top of the 1266 from the
   settings-skeleton and live-security passes. That pass in turn added slot/FieldSlot/collapse/
   scroll unit tests, Archive/Live slot-order parity, and a summary-on-every-group check on top

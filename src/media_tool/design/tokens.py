@@ -109,6 +109,8 @@ SIZES = {
     "session_head_compact": 53,
     "dropzone": 74,
     "dropzone_compact": 62,
+    "dropzone_stacked": 136,
+    "dropzone_stacked_compact": 124,
     "inspector": 312,
     "inspector_compact": 278,
     "runbar": 54,
