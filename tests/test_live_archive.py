@@ -612,7 +612,10 @@ def test_live_archive_screen_matches_the_watcher_lane(tmp_path, shell):
     assert view.watcher is not None
     assert screen.runbar.primary._text == "Start watching"
     assert screen.state_chip._text_label.text() == "Stopped"
-    assert screen.hero_state.text() == "Not watching"
+    # Status lives in the header chip and the run bar sentence; the old
+    # "Not watching" card is gone now that the watch folder is in the intake.
+    assert not hasattr(screen, "hero")
+    assert not screen.runbar.secondary.isVisibleTo(screen.runbar)
 
     watch = tmp_path / "incoming"
     destination = tmp_path / "archives"
@@ -624,7 +627,7 @@ def test_live_archive_screen_matches_the_watcher_lane(tmp_path, shell):
     screen._destination_changed()
     assert view.state.settings["watch_folder"] == str(watch)
     assert view.state.settings["destination"] == str(destination)
-    assert screen._path_text().endswith("Inbox.zip")
+    assert screen.runbar._summary_labels[0][0].text() == "Stopped"
 
     if not watcher_supported():
         pytest.skip("Live Archive needs Windows or Linux")
@@ -632,18 +635,22 @@ def test_live_archive_screen_matches_the_watcher_lane(tmp_path, shell):
     screen.start()
     try:
         assert view.watcher_snapshot()["state"] == "watching"
-        assert screen.hero_state.text().startswith("Watching")
+        assert screen.state_chip._text_label.text() == "Watching"
+        assert screen.runbar.secondary.isVisibleTo(screen.runbar)
         assert shell.hub.snapshot().watching == 1
         screen.toggle_pause()
         assert view.watcher_snapshot()["state"] == "paused"
-        assert screen.hero_state.text().startswith("Paused")
+        assert screen.state_chip._text_label.text() == "Paused"
+        assert screen.runbar.primary._text == "Resume"
         screen.toggle_pause()
         assert view.watcher_snapshot()["state"] == "watching"
+        assert screen.runbar.primary._text == "Pause"
     finally:
         screen.stop()
     assert view.watcher_snapshot()["state"] == "stopped"
-    assert screen.hero_state.text() == "Not watching"
+    assert screen.state_chip._text_label.text() == "Stopped"
     assert screen.runbar.primary._text == "Start watching"
+    assert not screen.runbar.secondary.isVisibleTo(screen.runbar)
 
 
 def test_screen_redirects_the_watched_folder_to_a_subfolder(tmp_path, shell):

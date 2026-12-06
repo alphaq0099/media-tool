@@ -563,27 +563,6 @@ QWidget#ArchiveBody {
     background: %(bg)s;
     border: none;
 }
-QFrame#StatusHero {
-    background: %(surface)s;
-    border: 1px solid %(border)s;
-    border-radius: 14px;
-}
-QFrame#StatusHero[watching="true"] {
-    background: %(surface_2)s;
-    border-color: %(accent_line)s;
-}
-QFrame#HeroIcon {
-    background: %(accent_soft)s;
-    border: 1px solid %(accent_line)s;
-    border-radius: 10px;
-}
-QLabel#HeroState {
-    color: %(text)s;
-    font-weight: 600;
-}
-QLabel#HeroPath {
-    color: %(text_3)s;
-}
 QFrame#StatCard {
     background: %(surface)s;
     border: 1px solid %(border)s;

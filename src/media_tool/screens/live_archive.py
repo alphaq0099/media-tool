@@ -34,7 +34,6 @@ from ..design.fonts import font
 from ..design.primitives import (
     Button,
     Chip,
-    ElidedLabel,
     IconButton,
     ProgressBar,
     RangeField,
@@ -92,14 +91,6 @@ def _same_folder(left: Path, right: Path) -> bool:
         return False
 
 
-def _short_path(text: str, limit: int = 28) -> str:
-    """Keep the leaf folder of a long path; the folder name is what matters."""
-    if len(text) <= limit:
-        return text
-    parts = text.replace("\\", "/").rstrip("/").split("/")
-    return f"…/{parts[-1]}"
-
-
 def _stamp(row: dict[str, Any]) -> str:
     at = str(row.get("at") or "")
     return at[11:16] if len(at) >= 16 else ""
@@ -142,9 +133,10 @@ class LiveArchiveScreen(QWidget):
             summary=self._summary(),
             estimate="",
             primary="Start watching",
-            secondary=None,
+            secondary="Stop",
         )
         self.runbar.primary.clicked.connect(self.toggle_run)
+        self.runbar.secondary.clicked.connect(self.stop)
         column.addWidget(self.runbar)
 
     def _head(self) -> QWidget:
@@ -210,8 +202,8 @@ class LiveArchiveScreen(QWidget):
         self._grid.setContentsMargins(0, 0, 0, 0)
         self._grid.setHorizontalSpacing(14)
         self._grid.setVerticalSpacing(14)
-        self._grid.setColumnStretch(0, 115)
-        self._grid.setColumnStretch(1, 85)
+        self._grid.setColumnStretch(0, 1)
+        self._grid.setColumnStretch(1, 1)
         self._grid.setRowStretch(0, 1)
         outer.addLayout(self._grid, 1)
         self._left = QVBoxLayout()
@@ -233,57 +225,17 @@ class LiveArchiveScreen(QWidget):
         self._grid.addWidget(self._left_panel, 0, 0)
         self._grid.addWidget(self._right_panel, 0, 1)
 
-        self._left.addWidget(self._hero())
-        self._left.addWidget(self._stats())
-        self._left.addWidget(self._feed_card())
+        self._left.addWidget(self._current_card())
+        self._left.addWidget(self._archives_card())
         self._left.addStretch(1)
-        self._right.addWidget(self._current_card())
-        self._right.addWidget(self._archives_card())
+        self._right.addWidget(self._stats())
+        self._right.addWidget(self._feed_card())
         self._right.addStretch(1)
 
         scroll.setWidget(body)
         scroll.viewport().installEventFilter(self)
         self._scroll = scroll
         return scroll
-
-    def _hero(self) -> QFrame:
-        hero = QFrame()
-        hero.setObjectName("StatusHero")
-        hero.setProperty("watching", False)
-        self.hero = hero
-        row = QHBoxLayout(hero)
-        row.setContentsMargins(16, 14, 16, 14)
-        row.setSpacing(14)
-        self.hero_icon = QFrame()
-        self.hero_icon.setObjectName("HeroIcon")
-        self.hero_icon.setFixedSize(44, 44)
-        icon_row = QHBoxLayout(self.hero_icon)
-        icon_row.setContentsMargins(0, 0, 0, 0)
-        icon_row.addWidget(icon_label(self.theme, "archive", 22, self.theme.accent),
-                           alignment=Qt.AlignmentFlag.AlignCenter)
-        row.addWidget(self.hero_icon)
-
-        text = QVBoxLayout()
-        text.setContentsMargins(0, 0, 0, 0)
-        text.setSpacing(3)
-        self.hero_state = ElidedLabel(
-            "Stopped", self.theme, size=14, weight=600,
-            color=self.theme.text, name="HeroState")
-        self.hero_path = ElidedLabel(
-            "Choose a folder to watch", self.theme, size=11.5, mono=True,
-            color=self.theme.text_3, name="HeroPath")
-        text.addWidget(self.hero_state)
-        text.addWidget(self.hero_path)
-        row.addLayout(text, 1)
-
-        self.pause_button = Button(self.theme, "Pause", icon="pause", small=True)
-        self.pause_button.clicked.connect(self.toggle_pause)
-        self.stop_button = Button(self.theme, "Stop", icon="stop", small=True,
-                                  variant="danger")
-        self.stop_button.clicked.connect(self.stop)
-        row.addWidget(self.pause_button)
-        row.addWidget(self.stop_button)
-        return hero
 
     def _intake(self) -> QWidget:
         """The canvas intake card: drop files, add files, pick the watch folder.
@@ -1104,17 +1056,9 @@ class LiveArchiveScreen(QWidget):
         pending = int(snapshot.get("pending") or stats.get("pending") or 0)
         error = str(snapshot.get("error") or "")
 
-        self.hero_state.setText(self._state_text())
-        self.hero_path.setText(self._path_text())
-        watching = self._state in ("watching", "paused")
-        self.hero.setProperty("watching", self._state == "watching")
-        self.hero.style().unpolish(self.hero)
-        self.hero.style().polish(self.hero)
-        self.pause_button.setText("Resume" if self._state == "paused" else "Pause")
-        self.pause_button.setVisible(bool(watching))
-        self.stop_button.setVisible(bool(watching) or self._state == "error")
         self.state_chip.set_values(text=self._chip_text())
-        self.pause_button.setEnabled(watching)
+        watching = self._state in ("watching", "paused")
+        self.runbar.secondary.setVisible(watching or self._state == "error")
 
         archived = int(stats.get("archived") or 0)
         stored = int(stats.get("bytes") or 0)
@@ -1214,24 +1158,6 @@ class LiveArchiveScreen(QWidget):
         if self._state in ("stopped", ""):
             detail = "choose a folder, then start"
         return ((status, "strong"), ("·", "sep"), (detail, "normal"))
-
-    def _state_text(self) -> str:
-        if self._state == "watching":
-            return "Watching for new files"
-        if self._state == "paused":
-            return "Paused — files still settle, nothing is archived"
-        if self._state == "error":
-            return "Stopped with an error"
-        return "Not watching"
-
-    def _path_text(self) -> str:
-        watch = str(self.settings.get("watch_folder") or "")
-        destination = str(self.settings.get("destination") or "")
-        if not watch and not destination:
-            return "Choose a folder to watch"
-        name = str(self.settings.get("archive_name") or "Inbox")
-        fmt = str(self.settings.get("archive_format") or "zip")
-        return f"{_short_path(watch)} → {_short_path(destination)}/{name}.{fmt}"
 
     def _chip_text(self) -> str:
         if self._state == "watching":
@@ -1441,8 +1367,8 @@ class LiveArchiveScreen(QWidget):
         else:
             self._grid.addWidget(self._left_panel, 0, 0)
             self._grid.addWidget(self._right_panel, 0, 1)
-            self._grid.setColumnStretch(0, 115)
-            self._grid.setColumnStretch(1, 85)
+            self._grid.setColumnStretch(0, 1)
+            self._grid.setColumnStretch(1, 1)
             self._grid.setRowStretch(0, 1)
             self._grid.setRowStretch(1, 0)
 

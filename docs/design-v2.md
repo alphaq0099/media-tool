@@ -864,7 +864,7 @@ independent watchers sharing one store.
 | `engines/builtin/live_archive/append.py` | safe append to an existing ZIP/CBZ or 7z, with old-entry and new-entry verification |
 | `engines/builtin/live_archive/__init__.py` | `LiveArchiveEngine`: validate/start/stop, snapshot and journal retention |
 | `sessions/service.py` | `WatcherLane`: owns the service thread and posts state, stats and journal |
-| `screens/live_archive.py` | canvas intake (drop, add, watch folder), hero, stats, live feed, current archive, archives, inspector, run bar |
+| `screens/live_archive.py` | canvas intake (drop, add, watch folder), current archive, archives, stats, live feed, inspector, run bar |
 
 Rules the code enforces:
 
@@ -900,6 +900,12 @@ Rules the code enforces:
   and flattens a dropped folder's files into the watch folder, since the watcher never descends.
   The `Watch folder` field and its folder picker sit in the same card, so the panel has no
   `Source` group.
+- The canvas below the intake card splits into two equal columns: `Current archive` and
+  `Archives` on the left, the three stat cards and `Live feed` on the right. There is no separate
+  status card — the header chip and the run bar sentence both state the lane (`Stopped`,
+  `Watching`, `Paused`, `Error`), and the run bar's primary button starts, pauses or resumes while
+  a `Stop` button appears beside it whenever the lane is running or errored. The columns stack at
+  the same narrow breakpoint as before.
 - The password is only a `private_values` handle in the session; it is resolved to a 7z token
   while writing and forgotten in a `finally`. Live Archive's Security section is real, not a
   batch-only placeholder: `Encrypt archive` enables the password field, `Encrypt file names`
