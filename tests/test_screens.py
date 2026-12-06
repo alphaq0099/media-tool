@@ -1158,15 +1158,22 @@ def test_archive_family_shares_the_same_seven_headers(opened_archives):
         return [group.header.findChild(QLabel, "GroupTitle").text()
                 for group in groups if isinstance(group, Group)]
 
-    # The panel Source group is the canvas drop-zone now; Contents moved to
-    # the bottom, after Output, because it qualifies the finished archive.
-    batch = ["Source", "Archive", "Compression", "Security", "Output", "Contents"]
-    live = ["Source", "Archive", "Compression", "Security", "Output",
+    # Source is chosen in the canvas for both archive screens: the batch table
+    # card and the watcher intake card. The panel starts at Archive, and
+    # Contents sits at the bottom, after Output, because it qualifies the
+    # finished archive.
+    batch = ["Archive", "Compression", "Security", "Output", "Contents"]
+    live = ["Archive", "Compression", "Security", "Output",
             "After archiving", "Contents"]
     assert titles(screen) == batch
     assert titles(watcher_screen) == live
-    assert screen.source_group is not None
+    assert not hasattr(screen, "source_group")
+    assert not hasattr(watcher_screen, "source_group")
     assert screen.drop_zone.isVisibleTo(screen)
+    assert watcher_screen.drop_zone.isVisibleTo(watcher_screen)
+    # The watcher's folder control lives in the canvas intake card, not a panel
+    # group, and its drop-zone copies files into that folder.
+    assert watcher_screen.watch_field.isVisibleTo(watcher_screen)
     assert titles(screen).index("Contents") > titles(screen).index("Output")
     margins = screen.table.layout().contentsMargins()
     assert (margins.left(), margins.top(), margins.right(), margins.bottom()) == (

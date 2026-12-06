@@ -11,6 +11,7 @@ only inputs; a watcher has no file table because it archives whatever arrives.
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -44,7 +45,7 @@ from ..design.primitives import (
     label,
 )
 from ..design.settings import set_available
-from ..design.shell import Inspector, RunBar
+from ..design.shell import DropZone, Inspector, RunBar
 from ..design.tokens import SIZES
 from ..private_values import forget, remember, resolve
 from .base import readable_size
@@ -130,6 +131,7 @@ class LiveArchiveScreen(QWidget):
     # -- construction ----------------------------------------------------
     def _build(self) -> None:
         self.setObjectName("LiveArchiveScreen")
+        self.setAcceptDrops(True)
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(0)
@@ -202,7 +204,8 @@ class LiveArchiveScreen(QWidget):
         body.setObjectName("ArchiveBody")
         outer = QVBoxLayout(body)
         outer.setContentsMargins(16, 14, 16, 18)
-        outer.setSpacing(0)
+        outer.setSpacing(14)
+        outer.addWidget(self._intake())
         self._grid = QGridLayout()
         self._grid.setContentsMargins(0, 0, 0, 0)
         self._grid.setHorizontalSpacing(14)
@@ -281,6 +284,51 @@ class LiveArchiveScreen(QWidget):
         row.addWidget(self.pause_button)
         row.addWidget(self.stop_button)
         return hero
+
+    def _intake(self) -> QWidget:
+        """The canvas intake card: drop files, add files, pick the watch folder.
+
+        Live Archive has no inputs table because it archives whatever arrives,
+        so the drop-zone doubles as its Source control. Dropped or picked files
+        are copied into the watch folder, where the real watcher sees them as
+        new arrivals; the chooser under the drop line sets that folder.
+        """
+        add = Button(self.theme, "Add files", icon="plus")
+        add.clicked.connect(self.add_files)
+
+        self.watch_field = TextField(
+            self.theme, "Watch folder", value=str(self.settings.get("watch_folder", "")),
+            mono=True)
+        self.watch_field.edit.setPlaceholderText("The folder new files arrive in")
+        self.watch_field.edit.editingFinished.connect(self._watch_changed)
+
+        footer = QWidget()
+        footer.setObjectName("IntakeFooter")
+        footer_column = QVBoxLayout(footer)
+        footer_column.setContentsMargins(0, 0, 0, 0)
+        footer_column.setSpacing(7)
+        footer_row = QHBoxLayout()
+        footer_row.setContentsMargins(0, 0, 0, 0)
+        footer_row.setSpacing(8)
+        footer_row.addWidget(self.watch_field, 1)
+        choose = IconButton(self.theme, "folder", box=32,
+                            tooltip="Choose the folder to watch")
+        choose.clicked.connect(self.browse_watch)
+        self.choose_watch_button = choose
+        footer_row.addWidget(choose, 0, Qt.AlignmentFlag.AlignBottom)
+        footer_column.addLayout(footer_row)
+        footer_column.addWidget(label(
+            "A subfolder of the watched folder is fine; the folder itself is not.",
+            size=10.5, color=self.theme.text_3, wrap=True))
+
+        self.drop_zone = DropZone(
+            self.theme,
+            "Drop files to archive",
+            "or browse — files are copied into the watch folder",
+            (add,),
+            footer=footer,
+        )
+        return self.drop_zone
 
     def _stats(self) -> QWidget:
         row = QWidget()
@@ -474,24 +522,9 @@ class LiveArchiveScreen(QWidget):
         inspector = Inspector(self.theme)
         inspector.reset_button.clicked.connect(self.reset)
 
-        # Same seven headers as the batch Archive screen, in the same order.
-        # Live only changes the bodies and what is available; the skeleton
-        # never moves.
-        source = inspector.add_group("Source")
-        self.source_group = source
-        self.watch_field = TextField(
-            self.theme, "Watch folder", value=str(self.settings.get("watch_folder", "")),
-            mono=True)
-        self.watch_field.edit.setPlaceholderText("The folder new files arrive in")
-        self.watch_field.edit.editingFinished.connect(self._watch_changed)
-        source.add(self.watch_field)
-        browse_watch = Button(self.theme, "Choose folder…", variant="ghost", small=True)
-        browse_watch.clicked.connect(self.browse_watch)
-        source.add(browse_watch)
-        source.add(label(
-            "A subfolder of the watched folder is fine; the folder itself is not.",
-            size=10.5, color=self.theme.text_3, wrap=True))
-
+        # The watch folder is chosen in the canvas intake card, not here. The
+        # panel keeps the same shared headers as batch Archives, starting at
+        # Archive.
         archive = inspector.add_group("Archive")
         self.archive_group = archive
         self.mode_select = SelectField(
@@ -857,8 +890,107 @@ class LiveArchiveScreen(QWidget):
         self.view.rebuild_pane()
 
     def focus_watch_folder(self) -> None:
+        scroll = getattr(self, "_scroll", None)
+        if scroll is not None:
+            scroll.verticalScrollBar().setValue(0)
         self.watch_field.edit.setFocus()
         self.watch_field.edit.selectAll()
+
+    # -- intake ----------------------------------------------------------
+    def add_files(self) -> None:
+        paths, _filter = QFileDialog.getOpenFileNames(
+            self, "Add files to archive", "", "All files (*)")
+        if paths:
+            self.intake(paths)
+
+    def intake(self, paths) -> None:
+        """Copy dropped or picked files into the watched folder.
+
+        A watcher only archives files that arrive in its folder, so the canvas
+        drop-zone feeds it instead of holding a list of its own. A dropped
+        folder is flattened to its files: the watcher never descends, so a
+        nested file would otherwise be invisible forever.
+        """
+        watch = str(self.settings.get("watch_folder") or "").strip()
+        if not watch:
+            self.view.notify(
+                "Choose a folder to watch",
+                "Live Archive watches one folder. Choose it in the drop card, "
+                "then drop files again.")
+            return
+        folder = Path(watch)
+        try:
+            if not folder.is_dir():
+                folder.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            self.view.notify("The watched folder is not available", str(error))
+            return
+        sources: list[Path] = []
+        for raw in paths:
+            item = Path(str(raw))
+            if item.is_dir():
+                try:
+                    sources.extend(sorted(path for path in item.rglob("*")
+                                           if path.is_file()))
+                except OSError:
+                    continue
+            elif item.is_file():
+                sources.append(item)
+        if not sources:
+            return
+        # Start before copying. The watcher treats files that already exist as
+        # history, so a stopped watcher would otherwise ignore the very files
+        # the drop was meant to archive. An errored watcher also restarts: its
+        # last failure is usually the setting this drop just changed.
+        state = str((self.view.watcher_snapshot() or {}).get("state") or "stopped")
+        if state not in ("watching", "paused"):
+            self.start()
+            state = str((self.view.watcher_snapshot() or {}).get("state") or "stopped")
+            if state not in ("watching", "paused"):
+                return
+        copied: list[Path] = []
+        failed: list[str] = []
+        for source in sources:
+            target = self._free_name(folder, source.name)
+            try:
+                shutil.copy2(source, target)
+            except OSError as error:
+                failed.append(f"{source.name}: {error.strerror or error}")
+                continue
+            copied.append(target)
+        count = len(copied)
+        self.drop_zone.set_subtitle(
+            f"or browse — {count} file{'s' if count != 1 else ''} copied into "
+            "the watch folder"
+            if copied else "or browse — files are copied into the watch folder")
+        if failed:
+            self.view.notify(
+                "Some files were not copied",
+                "\n".join(failed[:8]) if failed else "")
+
+    @staticmethod
+    def _free_name(folder: Path, name: str) -> Path:
+        """Never overwrite a file already waiting in the watch folder."""
+        target = folder / name
+        if not target.exists():
+            return target
+        stem, suffix = target.stem, target.suffix
+        for counter in range(2, 10_000):
+            candidate = folder / f"{stem} ({counter}){suffix}"
+            if not candidate.exists():
+                return candidate
+        return folder / f"{stem}-{os.getpid()}{suffix}"
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        paths = [url.toLocalFile() for url in event.mimeData().urls()
+                 if url.isLocalFile()]
+        if paths:
+            self.intake(paths)
+            event.acceptProposedAction()
 
     # -- browsing --------------------------------------------------------
     def browse_watch(self) -> None:
@@ -1041,15 +1173,13 @@ class LiveArchiveScreen(QWidget):
             self.password_note.setText(self._password_problem())
 
     def _sync_inspector_summaries(self) -> None:
-        if not hasattr(self, "source_group"):
+        if not hasattr(self, "archive_group"):
             return
-        watch = Path(str(self.settings.get("watch_folder", "") or ""))
         destination = Path(str(self.settings.get("destination", "") or ""))
         fmt = str(self.settings.get("archive_format") or "zip").upper()
         level = int(self.settings.get("archive_level", 0) or 0)
         level_label = LEVEL_LABELS[LEVELS.index(level)] if level in LEVELS else LEVEL_LABELS[0]
         limit = self._number_text(self.settings.get("limit_mb", 0))
-        self.source_group.set_summary(watch.name or "Not set")
         self.archive_group.set_summary(f"{fmt} · Live")
         self.compression_group.set_summary(
             f"{level_label.split(' (')[0]} · {limit} MB")
@@ -1287,6 +1417,8 @@ class LiveArchiveScreen(QWidget):
         self._compact = compact
         self.feed_sub.setVisible(not compact)
         self.scope_chip.setVisible(not compact)
+        if hasattr(self, "drop_zone"):
+            self.drop_zone.set_compact(compact)
         self._apply_stack()
 
     def _apply_stack(self) -> None:

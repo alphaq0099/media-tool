@@ -717,10 +717,12 @@ Rules the screens follow:
 - Segmented controls paint the chosen option in the accent with accent ink, exactly like the
   primary button, and fall back to a muted surface when disabled. Selects ignore the wheel while
   their list is closed, so scrolling the inspector can no longer rewrite a setting by accident;
-  an open list still scrolls normally. In the popup, the row under the pointer paints in the
-  accent tint and the current choice keeps a neutral band, so hovering always shows what a click
-  will pick. The popup keeps the field's width instead of widening to its longest label, so it
-  cannot hang past the right edge of the window.
+  an open list still scrolls normally. Every row in the popup keeps one uniform surface, whatever
+  the field holds: only the row under the pointer is tinted, because a band on the current choice
+  made the open list change shape as the value changed and could band a stale row. The popup keeps
+  the field's width instead of widening to its longest label, so it cannot hang past the right
+  edge of the window; the list's size hint carries that width, so the popup is built at the right
+  size and a click still lands on the row it points at.
 - Range sliders jump to the clicked value and then drag from the pointer, instead of stepping by
   the page increment; the wheel over a slider is passed to the inspector, because scrolling the
   form must never retune a setting.
@@ -862,7 +864,7 @@ independent watchers sharing one store.
 | `engines/builtin/live_archive/append.py` | safe append to an existing ZIP/CBZ or 7z, with old-entry and new-entry verification |
 | `engines/builtin/live_archive/__init__.py` | `LiveArchiveEngine`: validate/start/stop, snapshot and journal retention |
 | `sessions/service.py` | `WatcherLane`: owns the service thread and posts state, stats and journal |
-| `screens/live_archive.py` | hero, stats, live feed, current archive, archives, inspector, run bar |
+| `screens/live_archive.py` | canvas intake (drop, add, watch folder), hero, stats, live feed, current archive, archives, inspector, run bar |
 
 Rules the code enforces:
 
@@ -892,6 +894,12 @@ Rules the code enforces:
   The watcher inspector also keeps the same Mode select with Live as its current option; choosing
   a batch mode returns to that Archives session and applies the mode there, so the dropdown is
   never missing after the door.
+- The watcher's canvas intake card is the only source control. Its drop line copies dropped or
+  picked files into the watch folder (starting the watcher first when stopped, so a start's
+  "existing files are history" rule cannot swallow the drop), never overwrites a waiting name,
+  and flattens a dropped folder's files into the watch folder, since the watcher never descends.
+  The `Watch folder` field and its folder picker sit in the same card, so the panel has no
+  `Source` group.
 - The password is only a `private_values` handle in the session; it is resolved to a 7z token
   while writing and forgotten in a `finally`. Live Archive's Security section is real, not a
   batch-only placeholder: `Encrypt archive` enables the password field, `Encrypt file names`
@@ -922,12 +930,12 @@ there dead.
 - **Hide what cannot apply, then reflow (archive family).** A field the current format or mode
   does not read is hidden, and the group closes the gap: `Number pages` exists only for CBZ, the
   password/confirm/show block only while `Encrypt archive` is on, `Encrypt file names` only for
-  an encrypted 7z, and the batch `Archive name` only in one-archive mode. The batch panel's
-  `Source` group is the canvas drop-zone moved into the inspector (a stacked 136 px card); the
-  canvas keeps only the inputs list and table. A dependent control that stays visible is still
-  disabled in place with a reason (`design/settings.set_available`), and a section with nothing
-  applicable collapses to its 29 px header — that is why `Security` collapses for CBZ rather than
-  disappearing.
+  an encrypted 7z, and the batch `Archive name` only in one-archive mode. The source of an
+  archive batch is chosen in the canvas, so the panel begins at `Archive`: batch Archives keeps
+  its row drop-zone above the INPUTS table, and Live Archive puts its watch-folder control in its
+  own canvas intake card. A dependent control that stays visible is still disabled in place with
+  a reason (`design/settings.set_available`), and a section with nothing applicable collapses to
+  its 29 px header — that is why `Security` collapses for CBZ rather than disappearing.
 - **1-of-N controls reserve one slot.** `FieldSlot` holds every alternative and keeps the tallest
   height, so swapping Fit within ↔ Scale, CRF ↔ preset ↔ target size, quality ↔ bitrate or trim ↔
   split never moves the rows below. Images, Video and Audio use it. The archive family hides
@@ -941,12 +949,18 @@ there dead.
   text changes, so a longer summary grows instead of staying clipped under the chevron. The old
   pinned "runs in this tab" note was removed from every engine.
 - **Shared archive slots, not identical headers.** Batch Archives mounts
-  `Source → Archive → Compression → Security → Output → Contents`; its `Source` is the stacked
-  drop-zone card. Live Archive keeps the real `Watch folder` `Source` and `After archiving`
-  groups, so it mounts `Source, Archive, Compression, Security, Output, After archiving,
-  Contents`. Both still use the same slot order, and selecting Live changes the canvas and field
-  availability, not the grammar. The inputs table is inset 10 px inside its `TableCard` on all
-  four sides.
+  `Archive → Compression → Security → Output → Contents`; Live Archive mounts `Archive,
+  Compression, Security, Output, After archiving, Contents`. Neither panel has a `Source` group:
+  the batch drop-zone sits above its INPUTS table, and Live Archive's canvas intake card carries
+  the same drop affordance plus the `Watch folder` field and its folder picker. Both still use the
+  same slot order, and selecting Live changes the canvas and field availability, not the grammar.
+  The inputs table is inset 10 px inside its `TableCard` on all four sides.
+- **The watcher intake feeds the watcher.** Live Archive has no inputs list, so its drop-zone
+  copies dropped or picked files into the watch folder — the watcher only archives files that
+  arrive there. Dropping while stopped starts the watcher first, because a start treats files
+  already present as history and would otherwise ignore the drop. A copy never overwrites a file
+  already waiting (it becomes `note (2).txt`), and a folder drop flattens every file it contains
+  into the watch folder because the watcher never descends.
 - **Archive format order is `ZIP, 7z, CBZ`** in both engines and their manifests. CBZ stays last
   because it is the specialised comic target.
 - **Originals are a real choice.** Batch Archives replaces the decorative `Keep originals` switch
@@ -964,13 +978,17 @@ there dead.
 
 ## 10. Testing
 
-- Existing pytest suite must stay green at every milestone. Last run: 1268 effective passes, 7
-  skipped (41:19 on Windows); one timing-sensitive queue-completion visibility check failed
-  under full-suite load and passed on rerun. The archive-layout pass moved the Source drop-zone
-  into the panel, put Contents after Output, and added the table-card padding check. The
-  archive-review pass added the hide/reflow checks, the group-summary
-  geometry test and the automatic post-verify cleanup test on top of the 1266 from the
-  settings-skeleton and live-security passes. That pass in turn added slot/FieldSlot/collapse/
+- Existing pytest suite must stay green at every milestone. Last run: 1282 collected, 1275
+  passed, 7 skipped (full suite on Windows); one timing-sensitive queue-completion visibility
+  check failed under full-suite load and passed on rerun. The archive-layout review pass returned
+  the batch drop-zone to the canvas, removed both panel `Source` groups, gave Live Archive its own
+  canvas intake card (drop + watch folder + add files), and made every select row paint the same
+  surface whatever the field holds. That pass added the uniform-popup, popup-click, compact
+  footer-gap and watcher-intake tests on top of the 1268 from the archive-layout pass, which had
+  moved the Source drop-zone into the panel, put Contents after Output, and added the table-card
+  padding check. The archive-review pass added the hide/reflow checks, the group-summary geometry
+  test and the automatic post-verify cleanup test on top of the 1266 from the settings-skeleton
+  and live-security passes. That pass in turn added slot/FieldSlot/collapse/
   scroll unit tests, Archive/Live slot-order parity, and a summary-on-every-group check on top
   of the 1252 from M5. The Live Archive encryption controls added validation and append tests on
   top of that. M5 added 22 watcher tests plus the Archives Mode door test on top of the

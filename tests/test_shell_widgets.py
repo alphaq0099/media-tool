@@ -20,7 +20,9 @@ from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 from test_foundation import app  # noqa: F401 - shared QApplication
 
 from media_tool.design.fonts import ensure_fonts
-from media_tool.design.primitives import RangeField, Select, SelectField, SwitchRow
+from media_tool.design.primitives import (
+    Button, RangeField, Select, SelectField, SwitchRow, TextField)
+from media_tool.design.qss import build_qss
 from media_tool.design.settings import FieldSlot, Slot, set_available
 from media_tool.design.shell import Group, Inspector, Tab, TabStrip
 from media_tool.design.tokens import DARK
@@ -172,6 +174,136 @@ def test_select_follows_the_row_under_the_pointer(app):  # noqa: F811
         assert select._delegate.hovered == -1
     finally:
         select.hidePopup()
+
+
+def test_select_popup_rows_do_not_change_with_the_choice(app):  # noqa: F811
+    """The open list must look the same whatever value the field holds."""
+    ensure_fonts()
+    select = Select(DARK, ("One combined archive", "One archive per input",
+                           "Live archive (watch folder)"))
+    select.setStyleSheet(build_qss(DARK))
+    select.resize(268, 32)
+    select.show()
+
+    def row_colours():
+        view = select.view()
+        image = view.viewport().grab().toImage()
+        ratio = image.devicePixelRatio()
+        colours = []
+        for row in range(view.model().rowCount()):
+            rect = view.visualRect(view.model().index(row, 0))
+            point = image.pixelColor(int(rect.left() * ratio + 6 * ratio),
+                                    int(rect.center().y() * ratio))
+            colours.append((point.red(), point.green(), point.blue()))
+        return colours
+
+    samples = []
+    for index in range(3):
+        select.setCurrentIndex(index)
+        QTest.qWait(20)
+        select.showPopup()
+        QTest.qWait(30)
+        try:
+            samples.append(row_colours())
+        finally:
+            select.hidePopup()
+        QTest.qWait(20)
+    # No row is banded, and the value in the field never repaints the list.
+    assert all(colour == samples[0][0] for colours in samples for colour in colours)
+
+    # Only the row under the pointer is tinted.
+    select.setCurrentIndex(0)
+    select.showPopup()
+    QApplication.processEvents()
+    try:
+        view = select.view()
+        index = view.model().index(2, 0)
+        point = QPointF(view.visualRect(index).center())
+        move = QMouseEvent(
+            QEvent.Type.MouseMove, point,
+            QPointF(view.viewport().mapToGlobal(point.toPoint())),
+            Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier)
+        QApplication.sendEvent(view.viewport(), move)
+        QTest.qWait(20)
+        hovered = row_colours()
+        assert hovered[2] != hovered[0]
+        assert hovered[0] == hovered[1]
+    finally:
+        select.hidePopup()
+
+
+def test_select_popup_click_commits_the_choice(app):  # noqa: F811
+    """A click on a row must pick it and close the list, not just close it."""
+    ensure_fonts()
+    # The app locks the Fusion style (app.py); the native Windows style closes
+    # a popup on press, so pin the style this product ships for this check.
+    previous = QApplication.style().objectName()
+    QApplication.setStyle("Fusion")
+    try:
+        _assert_popup_click_commits()
+    finally:
+        QApplication.setStyle(previous)
+
+
+def _assert_popup_click_commits() -> None:
+    select = Select(DARK, ("One combined archive", "One archive per input",
+                           "Live archive (watch folder)"))
+    select.setStyleSheet(build_qss(DARK))
+    select.resize(268, 32)
+    select.show()
+    select.showPopup()
+    QTest.qWait(50)
+    try:
+        view = select.view()
+        rect = view.visualRect(view.model().index(2, 0)).center()
+        # QTest.mouseClick does not deliver a press/release pair to a popup
+        # window on Windows, so send the same events by hand.
+        global_point = QPointF(view.viewport().mapToGlobal(rect))
+        QApplication.sendEvent(view.viewport(), QMouseEvent(
+            QEvent.Type.MouseButtonPress, QPointF(rect), global_point,
+            Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier))
+        QApplication.sendEvent(view.viewport(), QMouseEvent(
+            QEvent.Type.MouseButtonRelease, QPointF(rect), global_point,
+            Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier))
+        QTest.qWait(50)
+        assert select.currentIndex() == 2
+        assert not view.window().isVisible()
+    finally:
+        select.hidePopup()
+        select.deleteLater()
+
+
+def test_drop_zone_footer_keeps_the_drop_line_gap_when_compact(app):  # noqa: F811
+    """Compact mode tightens the card's edges, not the gap to its setting."""
+    ensure_fonts()
+    from media_tool.design.shell import DropZone
+
+    footer = QWidget()
+    column = QVBoxLayout(footer)
+    column.setContentsMargins(0, 0, 0, 0)
+    column.setSpacing(7)
+    field = TextField(DARK, "Watch folder", mono=True)
+    column.addWidget(field)
+    zone = DropZone(DARK, "Drop files to archive", "or browse",
+                    (Button(DARK, "Add files"),), footer=footer)
+    zone.resize(520, zone.sizeHint().height())
+    zone.show()
+    QTest.qWait(20)
+
+    def gap() -> int:
+        subtitle = zone._subtitle
+        bottom = subtitle.mapTo(zone, subtitle.rect().bottomLeft()).y()
+        top = field.mapTo(zone, field.rect().topLeft()).y()
+        return top - bottom
+
+    wide_gap = gap()
+    zone.set_compact(True)
+    QTest.qWait(20)
+    assert gap() == wide_gap
+
 
 def test_field_slot_keeps_the_tallest_alternative_height(app):  # noqa: F811
     """Swapping a 1-of-N control must not move the fields below it."""

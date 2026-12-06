@@ -668,6 +668,109 @@ def test_screen_redirects_the_watched_folder_to_a_subfolder(tmp_path, shell):
     assert view.state.settings["destination"] == str(archives)
 
 
+def test_live_archive_intake_card_owns_the_watch_folder(tmp_path, shell):
+    from PySide6.QtWidgets import QLabel
+
+    from media_tool.design.shell import Group
+
+    view = shell.open("live_archive")
+    screen = view.pane.screen
+    groups = [screen.inspector.column.itemAt(index).widget()
+              for index in range(screen.inspector.column.count())]
+    titles = [group.header.findChild(QLabel, "GroupTitle").text()
+              for group in groups if isinstance(group, Group)]
+    # The watch folder is not a panel group; it lives in the canvas intake.
+    assert "Source" not in titles
+    assert not hasattr(screen, "source_group")
+    assert screen.drop_zone.isAncestorOf(screen.watch_field)
+    assert screen.watch_field.isVisibleTo(screen.drop_zone)
+
+    # Choosing the folder in the intake card still reaches the lane settings.
+    watch = tmp_path / "incoming"
+    watch.mkdir()
+    screen.watch_field.edit.setText(str(watch))
+    screen._watch_changed()
+    assert view.state.settings["watch_folder"] == str(watch)
+
+
+def test_live_archive_intake_copies_files_into_the_watch_folder(tmp_path, shell):
+    from media_tool.sessions.service import watcher_supported
+
+    if not watcher_supported():
+        pytest.skip("Live Archive needs Windows or Linux")
+
+    view = shell.open("live_archive")
+    screen = view.pane.screen
+    watch = tmp_path / "incoming"
+    destination = tmp_path / "archives"
+    watch.mkdir()
+    destination.mkdir()
+    screen.watch_field.edit.setText(str(watch))
+    screen._watch_changed()
+    screen.destination_field.edit.setText(str(destination))
+    screen._destination_changed()
+
+    source = tmp_path / "note.txt"
+    source.write_text("hello", encoding="utf-8")
+    try:
+        # Dropping starts the watcher first, then copies: the watcher treats
+        # files already present as history, so copying into a stopped watcher
+        # would leave the drop unarchived.
+        screen.intake([str(source)])
+        assert (watch / "note.txt").read_text(encoding="utf-8") == "hello"
+        assert source.exists()  # a copy, never a move
+        assert view.watcher_snapshot()["state"] == "watching"
+
+        # A second drop never overwrites the file already waiting.
+        screen.intake([str(source)])
+        assert (watch / "note (2).txt").exists()
+    finally:
+        screen.stop()
+
+
+def test_live_archive_intake_flattens_a_dropped_folder(tmp_path, shell):
+    from media_tool.sessions.service import watcher_supported
+
+    if not watcher_supported():
+        pytest.skip("Live Archive needs Windows or Linux")
+
+    view = shell.open("live_archive")
+    screen = view.pane.screen
+    watch = tmp_path / "incoming"
+    destination = tmp_path / "archives"
+    watch.mkdir()
+    destination.mkdir()
+    screen.watch_field.edit.setText(str(watch))
+    screen._watch_changed()
+    screen.destination_field.edit.setText(str(destination))
+    screen._destination_changed()
+
+    # The watcher never descends, so a nested tree must arrive as its files.
+    drop = tmp_path / "bundle"
+    (drop / "inner").mkdir(parents=True)
+    (drop / "one.txt").write_text("1", encoding="utf-8")
+    (drop / "inner" / "two.txt").write_text("2", encoding="utf-8")
+    try:
+        screen.intake([str(drop)])
+        assert (watch / "one.txt").read_text(encoding="utf-8") == "1"
+        assert (watch / "two.txt").read_text(encoding="utf-8") == "2"
+        assert not (watch / "bundle").exists()
+    finally:
+        screen.stop()
+
+
+def test_live_archive_intake_without_a_folder_keeps_the_drop(tmp_path, shell):
+    view = shell.open("live_archive")
+    screen = view.pane.screen
+    assert not screen.settings.get("watch_folder")
+    source = tmp_path / "note.txt"
+    source.write_text("hello", encoding="utf-8")
+    screen.intake([str(source)])
+    # Nothing is copied into an unwatched folder and the source is untouched.
+    assert source.read_text(encoding="utf-8") == "hello"
+    assert view.watcher_snapshot().get("state", "stopped") == "stopped"
+
+
 def test_live_archive_never_persists_the_password(tmp_path, shell):
     from media_tool.private_values import resolve
 

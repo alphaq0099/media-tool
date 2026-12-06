@@ -590,27 +590,19 @@ class DropZone(QFrame):
         subtitle: str,
         actions: Sequence[QWidget],
         *,
-        stacked: bool = False,
+        footer: QWidget | None = None,
     ):
         super().__init__()
         self.theme = theme
         self._hover = False
-        self._stacked = stacked
+        self._footer = footer
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
-        if stacked:
-            self._build_stacked(title, subtitle, actions)
-        else:
-            self._build_row(title, subtitle, actions)
+        self._build_row(title, subtitle, actions, footer)
 
-    def _build_row(
-        self, title: str, subtitle: str, actions: Sequence[QWidget]
+    def _fill_row(
+        self, row: QHBoxLayout, title: str, subtitle: str,
+        actions: Sequence[QWidget],
     ) -> None:
-        self.setFixedHeight(SIZES["dropzone"])
-        row = QHBoxLayout(self)
-        row.setContentsMargins(16, 16, 16, 16)
-        row.setSpacing(14)
-        self._row = row
-
         icon_box = QFrame()
         icon_box.setObjectName("DzIcon")
         icon_box.setFixedSize(40, 40)
@@ -637,71 +629,50 @@ class DropZone(QFrame):
             action_row.addWidget(widget)
         row.addLayout(action_row)
 
-    def _build_stacked(
-        self, title: str, subtitle: str, actions: Sequence[QWidget]
+    def _build_row(
+        self, title: str, subtitle: str, actions: Sequence[QWidget],
+        footer: QWidget | None = None,
     ) -> None:
-        """A compact vertical card for the narrow inspector column."""
-        self.setFixedHeight(SIZES["dropzone_stacked"])
-        column = QVBoxLayout(self)
-        column.setContentsMargins(12, 12, 12, 12)
-        column.setSpacing(8)
-        self._row = column
-
-        top = QHBoxLayout()
-        top.setContentsMargins(0, 0, 0, 0)
-        top.setSpacing(9)
-        icon_box = QFrame()
-        icon_box.setObjectName("DzIcon")
-        icon_box.setFixedSize(30, 30)
-        self._icon_box = icon_box
-        icon_layout = QVBoxLayout(icon_box)
-        icon_layout.setContentsMargins(0, 0, 0, 0)
-        self._icon = icons_pixmap_label(self.theme, "upload", 16, self.theme.accent)
-        icon_layout.addWidget(self._icon, 0, Qt.AlignmentFlag.AlignCenter)
-        top.addWidget(icon_box, 0, Qt.AlignmentFlag.AlignTop)
-
-        text = QVBoxLayout()
-        text.setContentsMargins(0, 0, 0, 0)
-        text.setSpacing(2)
-        text.addWidget(
-            label(title, size=12, weight=600, name="DzTitle",
-                  color=self.theme.text, wrap=True)
-        )
-        self._subtitle = label(
-            subtitle, size=10.5, name="DzSub", color=self.theme.text_3, wrap=True)
-        text.addWidget(self._subtitle)
-        top.addLayout(text, 1)
-        column.addLayout(top)
-
-        action_row = QHBoxLayout()
-        action_row.setContentsMargins(0, 0, 0, 0)
-        action_row.setSpacing(8)
-        action_row.addStretch(1)
-        for widget in actions:
-            action_row.addWidget(widget)
-        column.addLayout(action_row)
+        if footer is not None:
+            # A drop card that owns a single setting: Live Archive has no inputs
+            # table, so the watch folder lives under the drop line in the same
+            # card instead of in a second Source group.
+            column = QVBoxLayout(self)
+            column.setContentsMargins(16, 14, 16, 14)
+            column.setSpacing(12)
+            self._row = column
+            top = QHBoxLayout()
+            top.setContentsMargins(0, 0, 0, 0)
+            top.setSpacing(14)
+            self._fill_row(top, title, subtitle, actions)
+            column.addLayout(top)
+            column.addWidget(footer)
+            return
+        self.setFixedHeight(SIZES["dropzone"])
+        row = QHBoxLayout(self)
+        row.setContentsMargins(16, 16, 16, 16)
+        row.setSpacing(14)
+        self._row = row
+        self._fill_row(row, title, subtitle, actions)
 
     def set_compact(self, compact: bool) -> None:
         """Short windows use the prototype's max-height:800px spacing."""
-        if self._stacked:
-            self.setFixedHeight(
-                SIZES["dropzone_stacked_compact" if compact else "dropzone_stacked"])
-            margin = 10 if compact else 12
-            self._row.setContentsMargins(margin, margin, margin, margin)
-            side = 26 if compact else 30
-            self._icon_box.setFixedSize(side, side)
-            glyph = 14 if compact else 16
-            self._icon.setPixmap(icons.pixmap("upload", self.theme.accent, glyph))
-            self._icon.setFixedSize(glyph, glyph)
+        side = 34 if compact else 40
+        glyph = 18 if compact else 20
+        self._icon_box.setFixedSize(side, side)
+        self._icon.setPixmap(icons.pixmap("upload", self.theme.accent, glyph))
+        self._icon.setFixedSize(glyph, glyph)
+        if self._footer is not None:
+            # The footer card is sized by its content, not a fixed height. Only
+            # the outer margins tighten; the gap between the drop line and the
+            # setting under it stays, because that gap is the relationship.
+            margin = 11 if compact else 14
+            edge = 14 if compact else 16
+            self._row.setContentsMargins(edge, margin, edge, margin)
             return
         self.setFixedHeight(SIZES["dropzone_compact" if compact else "dropzone"])
         margin = 11 if compact else 16
         self._row.setContentsMargins(14, margin, 14, margin)
-        side = 34 if compact else 40
-        self._icon_box.setFixedSize(side, side)
-        glyph = 18 if compact else 20
-        self._icon.setPixmap(icons.pixmap("upload", self.theme.accent, glyph))
-        self._icon.setFixedSize(glyph, glyph)
 
     def set_subtitle(self, text: str) -> None:
         self._subtitle.setText(text)

@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListView,
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
@@ -780,9 +781,10 @@ class TextAreaField(QWidget):
 class _SelectItemDelegate(QStyledItemDelegate):
     """Paint the row under the pointer, which the style sheet cannot.
 
-    A closed select already shows the current choice, so the popup only needs
-    two clear bands: a neutral one for the current row and a teal tint for the
-    row the pointer is about to pick.
+    The list must look the same whatever is selected: a band on the current
+    choice made the open menu change shape as the value changed, and a stale
+    current row could band the wrong line. Only the row the pointer is about
+    to pick is tinted, so every option keeps one uniform surface.
     """
 
     def __init__(self, theme: Theme):
@@ -815,15 +817,32 @@ class _SelectItemDelegate(QStyledItemDelegate):
         return super().eventFilter(watched, event)
 
     def paint(self, painter, option, index) -> None:
-        hovered = index.row() == self.hovered
-        selected = bool(option.state & QStyle.StateFlag.State_Selected)
-        if hovered or selected:
-            painter.fillRect(
-                option.rect,
-                qcolor(self.theme.accent_soft if hovered else self.theme.surface_3))
+        if index.row() == self.hovered:
+            painter.fillRect(option.rect, qcolor(self.theme.accent_soft))
+        # The current row must not paint its own band: the popup is a list of
+        # equal choices, and the field above already shows the chosen value.
         clean = QStyleOptionViewItem(option)
         clean.state &= ~QStyle.StateFlag.State_Selected
         super().paint(painter, clean, index)
+
+
+class _SelectView(QListView):
+    """The popup list, held to the field's width without a post-show resize.
+
+    Some platform styles size the popup to its longest item, which can push it
+    past the right edge of the window. Resizing the popup window after it is
+    shown fixes the width but leaves the view's click mapping behind, so a
+    click closes the list without picking the row. Answering the size hint
+    before the popup is built keeps geometry and hit-testing in step.
+    """
+
+    def __init__(self, owner: "Select"):
+        super().__init__()
+        self._owner = owner
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        hint = super().sizeHint()
+        return QSize(self._owner.width(), hint.height())
 
 
 class Select(QComboBox):
@@ -837,6 +856,7 @@ class Select(QComboBox):
         self.setFont(font(12.5))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._delegate = _SelectItemDelegate(theme)
+        self.setView(_SelectView(self))
 
     def showPopup(self) -> None:  # noqa: N802
         # Build the popup view only when a list is opened, and give it the
@@ -848,15 +868,6 @@ class Select(QComboBox):
         # A new list opens with no row under the pointer.
         self._delegate.hovered = -1
         super().showPopup()
-        # Some platform styles widen the popup to the longest item, which can
-        # push it past the right edge of the window. The field is already wide
-        # enough for every label, so keep the list under it.
-        popup = view.window()
-        if popup is not self.window():
-            geometry = popup.geometry()
-            if geometry.width() != self.width():
-                geometry.setWidth(self.width())
-                popup.setGeometry(geometry)
 
     def set_items(self, items: Sequence[str], *, index: int | None = None) -> None:
         """Replace the choices without announcing a change mid-update."""

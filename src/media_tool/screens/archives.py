@@ -179,6 +179,23 @@ class ArchivesScreen(QWidget):
         column.setContentsMargins(16, 14, 16, 0)
         column.setSpacing(10)
 
+        self.drop_zone = DropZone(
+            self.theme,
+            "Drop files or folders to archive",
+            "or browse — folders are archived whole · files keep their paths",
+            (
+                Button(self.theme, "Add files", icon="plus"),
+                IconButton(self.theme, "folder", box=32, tooltip="Add folder"),
+            ),
+        )
+        add_button = self.drop_zone.findChildren(Button)
+        if add_button:
+            add_button[0].clicked.connect(self.add_files)
+        folder_button = self.drop_zone.findChildren(IconButton)
+        if folder_button:
+            folder_button[0].clicked.connect(self.add_folder)
+        column.addWidget(self.drop_zone)
+
         list_head = QWidget()
         head_row = QHBoxLayout(list_head)
         head_row.setContentsMargins(0, 0, 0, 0)
@@ -208,29 +225,8 @@ class ArchivesScreen(QWidget):
         inspector = Inspector(self.theme)
         inspector.reset_button.clicked.connect(self.reset)
 
-        # The canvas drop-zone now lives in the panel as the Source control.
-        # Live Archive keeps its own Source ("Watch folder") group because it
-        # watches one folder; both share the same slot order.
-        source = inspector.add_group("Source")
-        self.source_group = source
-        self.drop_zone = DropZone(
-            self.theme,
-            "Drop files or folders to archive",
-            "or browse — folders are archived whole · files keep their paths",
-            (
-                Button(self.theme, "Add files", icon="plus", small=True),
-                IconButton(self.theme, "folder", box=30, tooltip="Add folder"),
-            ),
-            stacked=True,
-        )
-        add_button = self.drop_zone.findChildren(Button)
-        if add_button:
-            add_button[0].clicked.connect(self.add_files)
-        folder_button = self.drop_zone.findChildren(IconButton)
-        if folder_button:
-            folder_button[0].clicked.connect(self.add_folder)
-        source.add(self.drop_zone, gap=0)
-
+        # Batch Archives chooses its inputs in the canvas drop-zone, so the
+        # panel begins at Archive; a Source group here was a duplicate.
         archive = inspector.add_group("Archive")
         self.archive_group = archive
         mode = str(self.settings.get("archive_mode", "combined"))
@@ -709,9 +705,6 @@ class ArchivesScreen(QWidget):
         else:
             bytes_text = readable_size(total)
         self.files_chip.set_values(f"{len(paths)} inputs", bytes_text)
-        self.source_group.set_summary(
-            "Add files or folders" if not paths else
-            f"{len(paths)} input{'s' if len(paths) != 1 else ''}")
         self.selected_chip.set_values(num=str(len(self._selected)))
         if issues:
             self.attention_label.setText(f"{issues} need attention")
