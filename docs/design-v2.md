@@ -910,6 +910,12 @@ Rules the code enforces:
   while writing and forgotten in a `finally`. Live Archive's Security section is real, not a
   batch-only placeholder: `Encrypt archive` enables the password field, `Encrypt file names`
   follows the 7z rule, and turning encryption off (or switching to CBZ) forgets the handle.
+  On Windows the password reaches 7-Zip through a hidden console owned by
+  `archive_worker.py`: a windowed parent has no console, so the worker allocates
+  one and hides it at once (an unhidden `AllocConsole` put a console window on
+  screen for every archived file), then types the password into the console
+  input buffer once 7-Zip turns echo off. A console that was already attached is
+  left alone, so running the worker by hand still shows its terminal.
 - Validation refuses the watched folder itself as the destination, an encrypted CBZ, and
   `Encrypt archive` with no password. A
   destination *below* the watched folder is allowed: the watcher only looks at files directly in

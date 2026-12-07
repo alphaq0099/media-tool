@@ -26,6 +26,35 @@ class InputRecord(ctypes.Structure):
     _fields_ = [('kind', W.WORD), ('data', EventData)]
 
 
+def hide_console(kernel=None, user32=None):
+    """Give this process a console if it has none, and keep its window hidden.
+
+    A windowed (``pythonw``) parent has no console, so this worker allocates
+    its own hidden one. ``AllocConsole`` shows that window by default, which
+    put a black console box on screen for every archived file; hide it at once
+    and keep the console itself, since its input buffer is what carries the
+    password to 7-Zip.
+
+    Only an allocated console is hidden: a console that was already attached
+    belongs to whoever started the worker, so leaving it alone keeps a manual
+    ``python archive_worker.py`` run from hiding its terminal. Returns False
+    when no console could be provided.
+    """
+    kernel = kernel or ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.GetConsoleWindow.restype = W.HWND
+    if kernel.GetConsoleWindow():
+        return True
+    if not kernel.AllocConsole():
+        return False
+    window = kernel.GetConsoleWindow()
+    if window:
+        user32 = user32 or ctypes.WinDLL('user32', use_last_error=True)
+        user32.ShowWindow.argtypes = [W.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = W.BOOL
+        user32.ShowWindow(window, 0)
+    return bool(window)
+
+
 def main():
     import msvcrt
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
@@ -45,10 +74,9 @@ def main():
         return 1
     if not isinstance(password, str) or not password or any(ord(c) < 32 or ord(c) == 127 for c in password) or len(password) > 1024:
         return 1
-    kernel.GetConsoleWindow.restype = W.HWND
-    if not kernel.GetConsoleWindow():
-        if not kernel.AllocConsole():
-            return 1
+    # A windowed parent has no console; allocate a hidden one for the password.
+    if not hide_console(kernel):
+        return 1
     # A reversible single-byte console mapping avoids Windows console handling
     # of surrogate pairs. 7-Zip decodes the resulting bytes explicitly as UTF-8.
     if not kernel.SetConsoleCP(437):
