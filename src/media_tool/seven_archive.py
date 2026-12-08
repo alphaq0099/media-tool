@@ -9,7 +9,6 @@ import stat
 import subprocess
 import threading
 import uuid
-import sys
 
 from .jobs import checkpoint, identity
 from .tool_paths import resolve_tool
@@ -42,6 +41,15 @@ def forget_password(token):
         _passwords.pop(token, None)
 
 
+# 7-Zip asks for the password once to open an encrypted archive and, when
+# writing encrypted headers, a second time to protect the new ones. Supplying a
+# single answer therefore left the second prompt waiting on a pipe forever,
+# which is what froze Live Archive on its second file. Answers are written up
+# front and the pipe is closed: 7-Zip drains what it needs and sees end-of-file
+# rather than blocking if a future build asks more often.
+PASSWORD_PROMPTS = 4
+
+
 def seven_run(arguments, password, cancelled, consume=None, cwd=None):
     tool = resolve_tool("7z")
     if not tool:
@@ -51,32 +59,24 @@ def seven_run(arguments, password, cancelled, consume=None, cwd=None):
     args = [arg for arg in arguments if not (
         arg == "-p" and password is not None
         and arguments[0] in ("l", "t", "x", "e"))]
+    if password is not None:
+        # The password travels as UTF-8 bytes; without this 7-Zip decodes the
+        # pipe with the OEM code page and a Unicode password fails to decrypt.
+        args = ["-sccUTF-8", *(arg for arg in args if str(arg).lower() != "-sccutf-8")]
     command = [tool, *args]
-    private_console = os.name == 'nt' and password is not None
+    # No console is involved: the password reaches 7-Zip through stdin, so no
+    # window can flash and the foreground window is never touched.
+    process = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     tree = None
-    if private_console:
-        worker = ([sys.executable, '--archive-worker'] if getattr(sys, 'frozen', False) else
-                  [sys.executable, str(Path(__file__).with_name('archive_worker.py'))])
-        startup = subprocess.STARTUPINFO()
-        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        startup.wShowWindow = 0
-        process = subprocess.Popen(worker, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=startup)
+    if password is not None and os.name == "nt":
         try:
             from .process_tree import ProcessTree
             tree = ProcessTree(process)
-            process.stdin.write((json.dumps(dict(argv=command, password=password, cwd=str(cwd) if cwd else None))+'\n').encode())
-            process.stdin.flush()
         except Exception:
-            process.kill()
-            process.wait()
-            if tree:tree.close()
-            process.stdin.close()
-            process.stdout.close()
-            raise ValueError('Could not establish private archive password transport.') from None
-    else:
-        process = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            # A process that exits immediately cannot be assigned; the pipe
+            # still carries the password and the exit code is still read.
+            tree = None
     chunks = queue.Queue(maxsize=8)
     stop = threading.Event()
     def read():
@@ -98,12 +98,17 @@ def seven_run(arguments, password, cancelled, consume=None, cwd=None):
     collected = bytearray()
     try:
         try:
-            if password is not None and os.name != "nt":
-                process.stdin.write((password + "\n").encode("utf-8"))
+            if password is not None:
+                process.stdin.write(
+                    (password + "\n").encode("utf-8") * PASSWORD_PROMPTS)
                 process.stdin.flush()
-            if not private_console:
-                process.stdin.close()
-        except BrokenPipeError:
+        except (BrokenPipeError, OSError):
+            # The child exited before reading. Its exit code is reported below;
+            # leaving the pipe open would only risk a later block.
+            pass
+        try:
+            process.stdin.close()
+        except OSError:
             pass
         while True:
             checkpoint(cancelled)

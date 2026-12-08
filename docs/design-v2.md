@@ -878,6 +878,12 @@ Rules the code enforces:
   verified and only then swapped in. ZIP keeps the old compressed entries byte-for-byte; 7z
   and encrypted archives append through 7-Zip. A failed append leaves the previous archive
   intact and clears its handled entries so a later event retries the file.
+- Every batch is staged in a `.live-append-*` folder beside the archive and removed in a
+  `finally`; 7-Zip also writes its own `<file>.tmp` while it updates the `.part` copy. The
+  stall above never returned from the append, so neither cleanup ran: stopping the app then
+  left `.live-append-*`, `.<name>.<id>.part` and `<name>.tmp` beside the destination. They are
+  orphans of that one interrupted run, hold no committed data, and are not created by normal
+  archiving.
 - A file must stay quiet for `settle_seconds` before it is staged; a further write restarts the
   window. Folders are ignored.
 - Pause keeps the OS watcher and the settle queue alive but the worker waits: nothing is archived
@@ -910,12 +916,13 @@ Rules the code enforces:
   while writing and forgotten in a `finally`. Live Archive's Security section is real, not a
   batch-only placeholder: `Encrypt archive` enables the password field, `Encrypt file names`
   follows the 7z rule, and turning encryption off (or switching to CBZ) forgets the handle.
-  On Windows the password reaches 7-Zip through a hidden console owned by
-  `archive_worker.py`: a windowed parent has no console, so the worker allocates
-  one and hides it at once (an unhidden `AllocConsole` put a console window on
-  screen for every archived file), then types the password into the console
-  input buffer once 7-Zip turns echo off. A console that was already attached is
-  left alone, so running the worker by hand still shows its terminal.
+  On Windows the password reaches 7-Zip over a plain stdin pipe with `-sccUTF-8`, so a
+  Unicode password survives. Several answers are written up front and the pipe is closed:
+  an encrypted-header append asks 7-Zip for the password once to open the archive and again
+  to protect the new headers, so answering a single prompt left the second one waiting on a
+  pipe forever — the stall that left Live Archive on `Waiting for …` after the first file.
+  Closing the write end means a further prompt reads EOF instead of blocking. No console
+  process is created, so nothing can flash a window or take the foreground.
 - Validation refuses the watched folder itself as the destination, an encrypted CBZ, and
   `Encrypt archive` with no password. A
   destination *below* the watched folder is allowed: the watcher only looks at files directly in
@@ -990,9 +997,11 @@ there dead.
 
 ## 10. Testing
 
-- Existing pytest suite must stay green at every milestone. Last run: 1282 collected, 1275
-  passed, 7 skipped (full suite on Windows); one timing-sensitive queue-completion visibility
-  check failed under full-suite load and passed on rerun. The archive-layout review pass returned
+- Existing pytest suite must stay green at every milestone. Last run: 1291 collected, 1284
+  passed, 7 skipped (full suite on Windows). The password-transport pass replaced the console
+  worker with a stdin pipe (the encrypted-append stall), so the console-window tests gave way to
+  `tests/test_archive_password_transport.py`: the two-prompt append, Unicode round-trip, pipe-only
+  spawn with no new console, and a wrong password failing rather than waiting. The archive-layout review pass returned
   the batch drop-zone to the canvas, removed both panel `Source` groups, gave Live Archive its own
   canvas intake card (drop + watch folder + add files), and made every select row paint the same
   surface whatever the field holds. That pass added the uniform-popup, popup-click, compact

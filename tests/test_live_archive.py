@@ -566,6 +566,47 @@ def test_engine_requires_a_password_when_encrypting(tmp_path):
     assert any("Enter an archive password" in message for message in messages)
 
 
+def test_encrypted_live_archive_takes_a_second_file(tmp_path):
+    """The reported stall: the first file archived, the second stayed waiting.
+
+    Appending to an encrypted-header 7z asks 7-Zip for the password twice. The
+    old transport answered once, so the append blocked forever and the second
+    file never left the settle queue. Both files must now archive and trash.
+    """
+    from media_tool.private_values import forget, remember
+    from media_tool.seven_archive import seven_run
+    from media_tool.tool_paths import resolve_tool
+
+    if resolve_tool("7z") is None:
+        pytest.skip("7-Zip is not installed")
+    settings, watch, destination = _workspace(tmp_path)
+    settings.update(archive_encrypt=True, archive_encrypt_names=True, keep_originals=False)
+    settings["password"] = token = remember("secret-pass")
+    service, journal, _watch, destination = _service(
+        tmp_path, None, settings=settings)
+    trashed = []
+    service._trash = lambda path: trashed.append(Path(path).name) or str(path)
+    try:
+        for name in ("photo_one.jpg", "photo_two.jpg"):
+            source = watch / name
+            source.write_bytes(name.encode())
+            service._stage(source)
+            service._flush()
+
+        assert service.stats.archived == 2, service.stats.as_dict()
+        assert service.stats.failed == 0
+        assert trashed == ["photo_one.jpg", "photo_two.jpg"]
+        target = destination / "Inbox.7z"
+        listing = seven_run(["l", "-slt", "-ba", "--", str(target)],
+                            "secret-pass", lambda: False)
+        assert b"photo_one.jpg" in listing and b"photo_two.jpg" in listing
+        actions = [row["action"] for row in journal.recent()]
+        assert actions.count("archived") == 2
+        assert "failed" not in actions
+    finally:
+        forget(token)
+
+
 def test_append_ignores_a_password_when_encryption_is_off(tmp_path):
     from media_tool.engines.builtin.live_archive.append import _password
     from media_tool.private_values import forget, remember

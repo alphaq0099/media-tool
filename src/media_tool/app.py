@@ -105,12 +105,6 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == '--acceptance-check':
         from .acceptance_check import run
         return run(Path(sys.argv[2]))
-    if sys.argv[1:] == ['--archive-worker']:
-        from .archive_worker import main as archive_main
-        try:
-            return archive_main()
-        except Exception:
-            return 1
     if sys.argv[1:] == ["--media-worker"]:
         from .media_worker import main as media_main
         return media_main()
