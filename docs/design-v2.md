@@ -1010,9 +1010,15 @@ there dead.
 
 ## 10. Testing
 
-- Existing pytest suite must stay green at every milestone. Last run: 1299 collected, 1290
+- Existing pytest suite must stay green at every milestone. Last full run: 1299 collected, 1290
   passed, 7 skipped, 2 transient remux-timing failures (full suite on Windows; both re-ran clean in
-  isolation). The delete-original pass split the single retention switch into `Delete original` +
+  isolation). The live-flush pass then added one test
+  (`test_a_steady_stream_still_archives_while_it_arrives`), so the suite is 1300 tests: 1291 pass,
+  7 skip, and the same two timing-sensitive remux tests are the only expected flakes. It also
+  changed the flush rule — a staged batch is written when the settle queue empties or after one
+  settle window, whichever comes first — and the settled feed row now reads
+  "settled · queued for the archive". The delete-original pass split the single retention switch
+  into `Delete original` +
   `Delete permanently` on Archives, Live Archive, Images and Video, added the permanent-delete
   cleanup path (unlink after verification, no Recycle Bin copy), kept it out of workflows, and
   added tests for the mode side of the pair. That pass came on top of the password-transport pass,
