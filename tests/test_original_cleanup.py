@@ -56,6 +56,46 @@ def test_image_original_moves_after_verified_commit(tmp_path, fake_trash):
         store.close()
 
 
+def test_image_original_can_be_deleted_permanently_without_trash(tmp_path, fake_trash):
+    """Delete permanently removes the source outright; no Recycle Bin copy exists."""
+    from PIL import Image
+    from media_tool.images import image_snapshot
+    source = tmp_path / "image.png"
+    Image.new("RGB", (40, 30), "green").save(source)
+    preview = plan_images([FileRecord.from_path(source)], PlanRequest(
+        "images", extension="jpg", keep_originals=False, delete_permanently=True))
+    assert "deleted permanently" in preview.items[0].reason
+    store = Store(tmp_path / "history")
+    try:
+        job = store.enqueue("Images", "images", image_snapshot(preview))
+        assert execute_job(store, job) == "succeeded", store.items(job)
+        item = store.items(job)[0]
+        assert not source.exists()
+        assert not list(fake_trash.iterdir()), "nothing may reach the Recycle Bin"
+        assert json.loads(item["original_cleanup"])["state"] == "deleted"
+        assert Path(preview.items[0].output).exists()
+    finally:
+        store.close()
+
+
+def test_delete_permanently_is_off_unless_asked(tmp_path, fake_trash):
+    """A job saved without the switch keeps the Recycle Bin behaviour."""
+    from PIL import Image
+    from media_tool.images import image_snapshot
+    source = tmp_path / "image.png"
+    Image.new("RGB", (40, 30), "blue").save(source)
+    preview = plan_images([FileRecord.from_path(source)], PlanRequest(
+        "images", extension="jpg", keep_originals=False))
+    store = Store(tmp_path / "history")
+    try:
+        job = store.enqueue("Images", "images", image_snapshot(preview))
+        assert execute_job(store, job) == "succeeded", store.items(job)
+        assert (fake_trash / source.name).exists()
+        assert not source.exists()
+    finally:
+        store.close()
+
+
 def test_failed_trash_keeps_verified_output_successful(tmp_path, media_tools, monkeypatch):
     import media_tool.original_cleanup as cleanup
     monkeypatch.setattr(cleanup, "move_to_trash", lambda path: (_ for _ in ()).throw(OSError("Trash unavailable")))
@@ -67,15 +107,23 @@ def test_failed_trash_keeps_verified_output_successful(tmp_path, media_tools, mo
     assert "cleanup skipped" in item["message"]
 
 
-def test_audio_selector_and_keep_originals_are_editable(window):
+def test_audio_selector_and_delete_original_are_editable(window):
     window._tool_changed("Video")
     assert [window.video_audio_mode.itemData(n) for n in range(window.video_audio_mode.count())] == ["all", "custom", "none"]
     window.video_audio_mode.setCurrentIndex(window.video_audio_mode.findData("custom"))
     window.video_audio_tracks.setText("1")
     assert window.plan_request().video_audio_tracks == "1"
-    assert window.keep.isChecked() and window.keep.isEnabled()
-    window.keep.setChecked(False)
+    assert not window.keep.isChecked() and window.keep.isEnabled()
+    assert window.plan_request().keep_originals
+    window.keep.setChecked(True)
     assert not window.plan_request().keep_originals
+    # Delete permanently only exists while Delete original is on.
+    assert window.permanent.isVisible()
+    window.permanent.setChecked(True)
+    assert window.plan_request().delete_permanently
+    window.keep.setChecked(False)
+    assert not window.permanent.isChecked() and not window.permanent.isVisible()
+    assert window.plan_request().keep_originals and not window.plan_request().delete_permanently
     assert window.keep.toolTip()  # Explanation moved to a tooltip in the revamp.
 
 

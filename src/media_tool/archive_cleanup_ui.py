@@ -19,18 +19,28 @@ class CleanupWorker(QThread):
     def run(self):
         from .archive_cleanup import cleanup_archive
         store = None
-        moved, kept, errors = 0, 0, []
+        moved, deleted, kept, errors = 0, 0, 0, []
         try:
             store = Store(self.directory)
             for item_id in self.ids:
                 try:
                     before = json.loads(store.item(item_id)["original_cleanup"] or "{}")
-                    result = cleanup_archive(store, item_id, self.cancelled.is_set)
+                    spec = json.loads(store.item(item_id)["spec"])
+                    permanent = bool(spec.get("delete_permanently", False))
+                    result = cleanup_archive(store, item_id, self.cancelled.is_set,
+                                             permanent=permanent)
                     moved += result["moved"] - before.get("moved", 0)
+                    deleted += result.get("deleted", 0) - before.get("deleted", 0)
                     kept += result["kept"]
                 except Exception as error:
                     errors.append(str(error))
-            self.completed.emit(f"Archive saved. Source cleanup: {moved} moved to Recycle Bin / Trash; {kept} kept. " + " ".join(errors))
+            if deleted:
+                detail = f"{deleted} deleted permanently"
+                if moved - deleted:
+                    detail += f"; {moved - deleted} moved to Recycle Bin / Trash"
+            else:
+                detail = f"{moved} moved to Recycle Bin / Trash"
+            self.completed.emit(f"Archive saved. Source cleanup: {detail}; {kept} kept. " + " ".join(errors))
         except Exception as error:
             self.completed.emit(f"Source cleanup stopped: {error}. Saved archives remain intact.")
         finally:
@@ -53,6 +63,8 @@ def review_cleanup(host):
         host.status.setText("Select a successfully verified archive with saved source checksums.")
         return
     sources = {e["source"]: e["identity"][2] for item in chosen for e in json.loads(item["spec"])["manifest"]["entries"] if not e["folder"]}
+    permanent = any(json.loads(item["spec"]).get("delete_permanently", False)
+                    for item in chosen)
     dialog = QDialog(host)
     dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
     if host.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):
@@ -60,8 +72,11 @@ def review_cleanup(host):
     dialog.setWindowTitle("Review archive source cleanup")
     dialog.resize(760, 440)
     layout = QVBoxLayout(dialog)
+    action = ("Delete verified files permanently; there is no Recycle Bin copy."
+              if permanent else
+              "Move verified files to Recycle Bin / Trash. Excluded files and folders stay in place.")
     summary = QLabel(f"{len(sources):,} included source files; {sum(sources.values()):,} bytes.\n"
-        "Move verified files to Recycle Bin / Trash. Excluded files and folders stay in place.\n"
+        f"{action}\n"
         "Changed sources, changed archives and sources needed by pending jobs are kept.")
     summary.setWordWrap(True)
     layout.addWidget(summary)
@@ -69,7 +84,8 @@ def review_cleanup(host):
     paths.setReadOnly(True)
     paths.setPlainText("\n".join(list(sources)[:1000]) + ("\n… More files included." if len(sources) > 1000 else ""))
     layout.addWidget(paths)
-    move = QPushButton("Move verified sources to Recycle Bin / Trash")
+    move = QPushButton("Delete verified sources permanently" if permanent
+                       else "Move verified sources to Recycle Bin / Trash")
     layout.addWidget(move)
     cancel = QPushButton("Cancel")
     cancel.clicked.connect(dialog.reject)
@@ -91,7 +107,9 @@ def review_cleanup(host):
         worker.finished.connect(finished)
         dialog.accept()
         host.update_controls()
-        host.status.setText("Checking saved archives and moving verified sources to Recycle Bin / Trash…")
+        host.status.setText("Checking saved archives and deleting verified sources permanently…"
+                            if permanent else
+                            "Checking saved archives and moving verified sources to Recycle Bin / Trash…")
         worker.start()
     move.clicked.connect(start)
     host.archive_cleanup_dialog = dialog

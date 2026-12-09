@@ -61,7 +61,8 @@ def plan_images(records, request, cancelled=lambda: False):
                     "parent_identity": parent_id, "name": item.source.name,
                     "extension": request.extension, "quality": request.image_quality,
                     "background": request.alpha_background, "metadata": request.metadata,
-                    "keep_originals": request.keep_originals}
+                    "keep_originals": request.keep_originals,
+                    "delete_permanently": request.delete_permanently}
             check_source(spec)
             with Image.open(item.source.path) as image:
                 spec["image"] = inspect_image(image)
@@ -81,13 +82,17 @@ def plan_images(records, request, cancelled=lambda: False):
             if spec["image"]["mode"] == "CMYK" and not spec["image"]["icc"]:
                 reason += " Unprofiled CMYK uses an approximate RGB conversion."
             if not request.keep_originals:
-                reason += " Original will move to the Recycle Bin only after this output is verified and saved."
+                reason += (" Original will be deleted permanently after this output is verified and saved."
+                           if request.delete_permanently else
+                           " Original will move to the Recycle Bin only after this output is verified and saved.")
             items.append(replace(item, output=spec["output"], reason=reason, image_spec=spec))
         except Exception as error:
             items.append(replace(item, status="Invalid", reason=f"Cannot convert: {error}", image_spec=None))
     return OperationPlan(request, tuple(items), (
         "Originals are kept. Preview dimensions include orientation correction." if request.keep_originals else
-        "Verified originals will move to the Recycle Bin after successful conversion. Failed/cancelled files are kept.",
+        ("Verified originals are deleted permanently after successful conversion; there is no Recycle Bin copy. Failed/cancelled files are kept."
+         if request.delete_permanently else
+         "Verified originals will move to the Recycle Bin after successful conversion. Failed/cancelled files are kept."),
         "ICC colors convert to sRGB. Preserve keeps supported EXIF, sRGB ICC and DPI; other metadata is omitted.",
     ))
 

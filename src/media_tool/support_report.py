@@ -19,7 +19,7 @@ ENUMS={
     'action':{'convert','remux','trim','split','join','normalize','volume','tags'},
 }
 NUMBERS={'duration','quality','crf','threads','dpi','image_dpi','rotation','page_count','track','level'}
-BOOLEANS={'keep_originals','downsample','encrypted','no_upscale'}
+BOOLEANS={'keep_originals','delete_permanently','downsample','encrypted','no_upscale'}
 REQUEST_KEYS={
     'video':{'video_codec':'codec','video_action':'action','video_preset':'preset','video_mode':'mode','video_crf':'crf','video_threads':'threads'},
     'audio':{'audio_action':'action','audio_mode':'mode'},
@@ -60,7 +60,7 @@ def make_support_report(store,job_id):
                 row['operation']=operation if isinstance(operation,str) and operation in OPERATIONS else 'unknown'
                 mapping=REQUEST_KEYS.get(row['operation'],{})
                 converted={mapping[k]:request[k] for k in mapping if k in request}
-                converted.update({k:request[k] for k in ('extension','keep_originals') if k in request})
+                converted.update({k:request[k] for k in ('extension','keep_originals','delete_permanently') if k in request})
                 row['settings']=safe_settings(converted)
                 if depth==0:
                     stage=json.loads(item['stage'] or '{}')

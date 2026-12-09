@@ -607,6 +607,28 @@ def test_encrypted_live_archive_takes_a_second_file(tmp_path):
         forget(token)
 
 
+def test_live_archive_deletes_sources_permanently_when_asked(tmp_path):
+    """Delete permanently removes each verified source with no Recycle Bin copy."""
+    settings, watch, destination = _workspace(tmp_path)
+    settings.update(keep_originals=False, delete_permanently=True,
+                    archive_format="zip")
+    service, journal, _watch, destination = _service(
+        tmp_path, None, settings=settings)
+    trashed = []
+    service._trash = lambda path: trashed.append(path) or str(path)
+    source = watch / "shot.jpg"
+    source.write_bytes(b"payload")
+    service._stage(source)
+    service._flush()
+
+    assert service.stats.archived == 1
+    assert not source.exists()
+    assert trashed == [], "a permanent delete must not use the Recycle Bin"
+    actions = [row["action"] for row in journal.recent()]
+    assert "deleted" in actions and "trashed" not in actions
+    assert destination.joinpath("Inbox.zip").is_file()
+
+
 def test_append_ignores_a_password_when_encryption_is_off(tmp_path):
     from media_tool.engines.builtin.live_archive.append import _password
     from media_tool.private_values import forget, remember
@@ -692,6 +714,34 @@ def test_live_archive_screen_matches_the_watcher_lane(tmp_path, shell):
     assert screen.state_chip._text_label.text() == "Stopped"
     assert screen.runbar.primary._text == "Start watching"
     assert not screen.runbar.secondary.isVisibleTo(screen.runbar)
+
+
+def test_screen_retires_permanent_delete_when_delete_original_turns_off(tmp_path, shell):
+    """Delete permanently only qualifies Delete original, so off clears it."""
+    view = shell.open("live_archive")
+    screen = view.pane.screen
+    assert screen.settings["keep_originals"] is True
+    assert screen.permanent_switch.isHidden()
+
+    screen.delete_switch.switch.setChecked(True)
+    screen._delete_changed(True)
+    assert not screen.permanent_switch.isHidden()
+    screen.permanent_switch.switch.setChecked(True)
+    screen._permanent_changed(True)
+    assert view.state.settings["delete_permanently"] is True
+
+    screen.delete_switch.switch.setChecked(False)
+    screen._delete_changed(False)
+    assert screen.permanent_switch.switch.isChecked() is False
+    assert screen.permanent_switch.isHidden()
+    assert view.state.settings["delete_permanently"] is False
+    assert view.state.settings["keep_originals"] is True
+
+    # Turning Delete original back on must start restorable, not permanent.
+    screen.delete_switch.switch.setChecked(True)
+    screen._delete_changed(True)
+    assert screen.permanent_switch.switch.isChecked() is False
+    assert view.state.settings["delete_permanently"] is False
 
 
 def test_screen_redirects_the_watched_folder_to_a_subfolder(tmp_path, shell):

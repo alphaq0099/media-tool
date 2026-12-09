@@ -122,6 +122,31 @@ def test_batch_archive_job_removes_originals_after_verification(tmp_path, monkey
         store.close()
 
 
+def test_batch_archive_job_deletes_originals_permanently(tmp_path, monkeypatch):
+    """Delete permanently skips the Recycle Bin for a verified archive."""
+    trash = fake_trash(tmp_path, monkeypatch)
+    folder = tmp_path / "inputs"
+    folder.mkdir()
+    (folder / "one.txt").write_text("one source")
+    (folder / "two.txt").write_text("two source")
+    (folder / "excluded.tmp").write_text("excluded source")
+    plan = plan_archives([FileRecord.from_path(folder)], PlanRequest(
+        "archives", archive_exclusions="*.tmp", keep_originals=False,
+        delete_permanently=True))
+    store = Store(tmp_path / "history")
+    job = store.enqueue("ZIP", "archives", archive_snapshot(plan))
+    execute_job(store, job)
+    item = store.items(job)[0]
+    try:
+        assert item["state"] == "succeeded", item["message"]
+        assert not (folder / "one.txt").exists() and not (folder / "two.txt").exists()
+        assert not list(trash.iterdir()), "nothing may reach the Recycle Bin"
+        assert (folder / "excluded.tmp").exists()
+        assert "2 deleted permanently" in item["message"], item["message"]
+    finally:
+        store.close()
+
+
 def test_ui_cleanup_review_and_worker_summary(window, tmp_path, monkeypatch):
     folder = tmp_path / "pages"
     folder.mkdir()

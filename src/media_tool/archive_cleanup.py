@@ -5,11 +5,12 @@ from pathlib import Path
 
 from .domain import path_key
 from .jobs import hash_file, owns_temp, identity, regular
-from .original_cleanup import move_to_trash
+from .original_cleanup import move_to_trash, remove_permanently
 from .zip_archive import check_entry, check_parent
 
 
-def cleanup_archive(store, item_id, cancelled=lambda: False, hook=lambda point: None):
+def cleanup_archive(store, item_id, cancelled=lambda: False, hook=lambda point: None,
+                    permanent=False):
     row = store.item(item_id)
     spec = json.loads(row["spec"])
     if row["state"] != "succeeded" or not row["digest"] or not row["source_digest"]:
@@ -19,12 +20,21 @@ def cleanup_archive(store, item_id, cancelled=lambda: False, hook=lambda point: 
     files = ledger.setdefault("files", {})
 
     def save():
-        moved = sum(value["state"] == "moved" for value in files.values())
-        kept = sum(value["state"] != "moved" for value in files.values())
-        ledger.update(state="partial" if any(v["state"] == "pending" for v in files.values()) else "complete", moved=moved, kept=kept)
+        moved = sum(value["state"] in ("moved", "deleted") for value in files.values())
+        deleted = sum(value["state"] == "deleted" for value in files.values())
+        kept = sum(value["state"] not in ("moved", "deleted") for value in files.values())
+        ledger.update(state="partial" if any(v["state"] == "pending" for v in files.values()) else "complete",
+                      moved=moved, deleted=deleted, kept=kept)
         current = store.item(item_id)
         creation = current["message"].split(" Source cleanup:", 1)[0].replace(" Originals kept.", "")
-        store.set_item(item_id, current["state"], creation + f" Source cleanup: {moved} moved; {kept} kept.", original_cleanup=json.dumps(ledger))
+        if deleted:
+            detail = f"{deleted} deleted permanently"
+            if moved - deleted:
+                detail += f"; {moved - deleted} moved"
+        else:
+            detail = f"{moved} moved"
+        detail += f"; {kept} kept"
+        store.set_item(item_id, current["state"], creation + f" Source cleanup: {detail}.", original_cleanup=json.dumps(ledger))
 
     output_identity = None
     def verified_output(full=False):
@@ -39,7 +49,7 @@ def cleanup_archive(store, item_id, cancelled=lambda: False, hook=lambda point: 
 
     if cancelled():
         for entry in spec["manifest"]["entries"]:
-            if not entry["folder"] and files.get(entry["source"], {}).get("state") != "moved":
+            if not entry["folder"] and files.get(entry["source"], {}).get("state") not in ("moved", "deleted"):
                 files[entry["source"]] = dict(state="kept", message="Cleanup cancelled; original kept.")
         save()
         return ledger
@@ -48,7 +58,7 @@ def cleanup_archive(store, item_id, cancelled=lambda: False, hook=lambda point: 
         if entry["folder"]:
             continue
         source = entry["source"]
-        if files.get(source, {}).get("state") == "moved":
+        if files.get(source, {}).get("state") in ("moved", "deleted"):
             continue
         if cancelled():
             files[source] = dict(state="kept", message="Cleanup cancelled; original kept.")
@@ -68,7 +78,9 @@ def cleanup_archive(store, item_id, cancelled=lambda: False, hook=lambda point: 
                 dependencies.extend((e["source"], e["identity"]) for e in other_spec.get("manifest", {}).get("entries", []) if not e["folder"])
                 if any(path and (path_key(path) == path_key(source) or frozen[:2] == entry["identity"][:2]) for path, frozen in dependencies):
                     raise ValueError("Another pending job needs this source")
-            files[source] = dict(state="pending", message="Moving verified source to Recycle Bin / Trash")
+            files[source] = dict(state="pending",
+                                 message="Deleting verified source permanently" if permanent
+                                 else "Moving verified source to Recycle Bin / Trash")
             save()
             hook("archive_cleanup_prepared")
             verified_output()
@@ -78,12 +90,18 @@ def cleanup_archive(store, item_id, cancelled=lambda: False, hook=lambda point: 
             check_entry(entry, spec)
             if cancelled():
                 raise ValueError("Cleanup cancelled")
-            trash_path = move_to_trash(Path(source))
-            files[source] = dict(state="moved", message="Moved to Recycle Bin / Trash", trash_path=trash_path)
+            removed_path = (remove_permanently(source) if permanent
+                            else move_to_trash(Path(source)))
+            if permanent:
+                files[source] = dict(state="deleted", message="Deleted permanently")
+                save()
+                hook("archive_source_deleted")
+                continue
+            files[source] = dict(state="moved", message="Moved to Recycle Bin / Trash", trash_path=removed_path)
             save()
             hook("archive_source_trashed")
         except Exception as error:
-            if files.get(source, {}).get("state") != "moved":
+            if files.get(source, {}).get("state") not in ("moved", "deleted"):
                 files[source] = dict(state="kept", message=str(error))
             save()
     save()

@@ -224,11 +224,16 @@ class Workspace(PlanningUI, QMainWindow):
         self.destination.setReadOnly(True)
         self.destination.setPlaceholderText("Choose when processing is available")
         settings_layout.addWidget(self.destination)
-        self.keep = QCheckBox("Keep originals")
-        self.keep.setChecked(True)
+        self.keep = QCheckBox("Delete original")
+        self.keep.setChecked(False)
         self.keep.setEnabled(True)
-        self.keep.setToolTip("Uncheck to move each original to the Recycle Bin after its output is verified and saved. Failed or cancelled conversions keep the original.")
+        self.keep.setToolTip("When on, each original moves to the Recycle Bin after its output is verified and saved. Failed or cancelled conversions keep the original.")
         settings_layout.addWidget(self.keep)
+        self.permanent = QCheckBox("Delete permanently")
+        self.permanent.setChecked(False)
+        self.permanent.setToolTip("Skips the Recycle Bin and deletes outright. The output becomes the only copy.")
+        self.permanent.setVisible(False)
+        settings_layout.addWidget(self.permanent)
         self.phase_hint = label("", "muted", True)
         settings_layout.addWidget(self.phase_hint)
         settings_layout.addStretch()
@@ -419,7 +424,7 @@ class Workspace(PlanningUI, QMainWindow):
             "Rename": "Rename files in batches without changing their contents.",
             "Archives": "Pack files and folders into 7z, ZIP or comic archives.",
         }.get(title, "Work with selected files and folders."))
-        self.keep.setText("Contents unchanged" if title == "Rename" else "Keep originals")
+        self.keep.setText("Contents unchanged" if title == "Rename" else "Delete original")
 
     def add_files(self):
         if self.folders_active:

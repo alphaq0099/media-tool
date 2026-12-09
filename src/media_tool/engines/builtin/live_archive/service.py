@@ -207,6 +207,7 @@ class LiveArchiveService:
         self.watch_folder = Path(str(settings.get("watch_folder") or ""))
         self.destination = Path(str(settings.get("destination") or ""))
         self.keep_originals = bool(settings.get("keep_originals", True))
+        self.delete_permanently = bool(settings.get("delete_permanently", False))
         self.limit_bytes = max(0, int(float(settings.get("limit_mb") or 0) * 1_000_000))
         self.archive_name = str(settings.get("archive_name") or "Inbox").strip() or "Inbox"
         self.skip_existing = skip_existing
@@ -544,13 +545,23 @@ class LiveArchiveService:
         return f"{base}_{os.getpid()}{suffix}"
 
     def _trash_source(self, source: Path) -> None:
-        if self._trash is None:
+        permanent = self.delete_permanently
+        if self._trash is None and not permanent:
             return
         try:
-            moved = self._trash(source)
+            if permanent:
+                from ....original_cleanup import remove_permanently
+                remove_permanently(source)
+                moved = str(source)
+            else:
+                moved = self._trash(source)
         except Exception as error:
             self._record("kept", source,
                          message=f"Archived; the original was left in place: {error}")
+            return
+        if permanent:
+            self._record("deleted", source, target=moved,
+                         message="Original deleted permanently.")
             return
         self._record("trashed", source, target=moved,
                      message="Original moved to Recycle Bin / Trash.")

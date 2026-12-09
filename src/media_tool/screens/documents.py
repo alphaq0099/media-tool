@@ -525,12 +525,12 @@ class DocumentsScreen(QWidget):
         browse = Button(self.theme, "Browse folder…", variant="ghost", small=True)
         browse.clicked.connect(self.browse_destination)
         output.add(browse)
-        self.keep_originals = SwitchRow(
-            self.theme, "Keep originals",
-            note="Document operations never overwrite a source",
-            checked=True)
-        self.keep_originals.setEnabled(False)
-        output.add(self.keep_originals, gap=0)
+        self.delete_original = SwitchRow(
+            self.theme, "Delete original",
+            note="Document operations always keep the source files",
+            checked=False)
+        self.delete_original.setEnabled(False)
+        output.add(self.delete_original, gap=0)
         self.unique = SwitchRow(
             self.theme, "Unique name on conflict",
             note="Never overwrite an existing file",

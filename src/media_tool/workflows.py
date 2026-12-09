@@ -43,7 +43,8 @@ def validate_specs(specs):
         if not Path(root['source']).is_absolute():raise ValueError('Workflow inputs require absolute paths.')
     for spec in specs:
         request=PlanRequest(**spec['request'])
-        if request.operation not in OPERATIONS or not request.keep_originals or request.collision!='unique':
+        if (request.operation not in OPERATIONS or not request.keep_originals
+                or request.delete_permanently or request.collision!='unique'):
             raise ValueError('Workflows keep originals and use unique output names.')
         if not spec.get('name'):raise ValueError('Each workflow step needs a name.')
         if request.operation=='archives' and request.archive_encrypt and not spec.get('archive_secret'):
@@ -62,7 +63,8 @@ def workflow_snapshot(records,steps,cancelled=lambda:False):
         roots.append(source)
     specs=[]
     for index,step in enumerate(steps):
-        request=replace(PlanRequest(**step['request']),keep_originals=True,collision='unique')
+        request=replace(PlanRequest(**step['request']),keep_originals=True,
+                        delete_permanently=False,collision='unique')
         anchor=None
         if request.destination.strip():
             destination=Path(request.destination).expanduser()

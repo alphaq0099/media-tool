@@ -245,7 +245,8 @@ def plan_archives(records, request, cancelled=lambda: False):
                         inputs=inputs, roots=roots, options=options, ignored=ignored, manifest=manifest,
                         output=str(output), parent=str(output.parent), parent_identity=identity(output.parent.stat())[:2],
                         level=request.archive_level, total_bytes=size, file_count=count,
-                        keep_originals=bool(request.keep_originals))
+                        keep_originals=bool(request.keep_originals),
+                        delete_permanently=bool(request.delete_permanently))
             spec.update(archive_format=request.archive_format, encrypted=request.archive_encrypt,
                         encrypt_names=request.archive_encrypt_names if request.archive_format == "7z" and request.archive_encrypt else False)
             if request.archive_format == "cbz":

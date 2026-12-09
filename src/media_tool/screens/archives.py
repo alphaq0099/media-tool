@@ -68,6 +68,7 @@ DEFAULTS: dict[str, Any] = {
     "archive_encrypt": False,
     "archive_encrypt_names": True,
     "keep_originals": True,
+    "delete_permanently": False,
     "collision": "unique",
 }
 
@@ -317,15 +318,24 @@ class ArchivesScreen(QWidget):
         output.add(browse)
         # The old "Keep originals" switch was decorative: the engine always
         # kept sources. This switch is real and runs only after the archive is
-        # verified. It moves included files to the Recycle Bin; folders and
-        # excluded files stay where they are.
+        # verified. It moves included files to the Recycle Bin, or deletes them
+        # outright when the permanent switch is on; folders and excluded files
+        # stay where they are.
         self.remove_originals = SwitchRow(
-            self.theme, "Remove originals after archiving",
+            self.theme, "Delete original",
             note="Moves verified source files to the Recycle Bin. "
                  "Folders and excluded files stay.",
             checked=not bool(self.settings.get("keep_originals", True)))
-        self.remove_originals.switch.toggled.connect(self._changed)
+        self.remove_originals.switch.toggled.connect(self._remove_changed)
         output.add(self.remove_originals, gap=0)
+        self.delete_permanently = SwitchRow(
+            self.theme, "Delete permanently",
+            note="Skips the Recycle Bin; the archive becomes the only copy",
+            checked=bool(self.settings.get("delete_permanently", False)))
+        self.delete_permanently.switch.toggled.connect(self._permanent_changed)
+        output.add(self.delete_permanently)
+        self.delete_permanently.setVisible(
+            self.remove_originals.switch.isChecked())
         self.unique = SwitchRow(
             self.theme, "Unique name on conflict",
             note="Never overwrite an existing archive",
@@ -438,6 +448,8 @@ class ArchivesScreen(QWidget):
             "archive_encrypt": self.encrypt.switch.isChecked(),
             "archive_encrypt_names": self.encrypt_names.switch.isChecked(),
             "keep_originals": not self.remove_originals.switch.isChecked(),
+            "delete_permanently": (self.remove_originals.switch.isChecked()
+                                   and self.delete_permanently.switch.isChecked()),
             "collision": "unique" if self.unique.switch.isChecked() else "skip",
             "_archive_password_token": self._password_token,
         }
@@ -478,6 +490,17 @@ class ArchivesScreen(QWidget):
             return
         self._sync_settings()
         self._update_summary()
+
+    def _remove_changed(self, checked: bool) -> None:
+        # Retire a permanent delete that was only chosen to qualify the switch
+        # being turned off, so re-enabling it starts restorable again.
+        if not checked:
+            self.delete_permanently.switch.setChecked(False)
+        self.delete_permanently.setVisible(bool(checked))
+        self._changed()
+
+    def _permanent_changed(self, *_args) -> None:
+        self._changed()
 
     # -- passwords -------------------------------------------------------
     def _password_changed(self, *_args) -> None:
@@ -624,6 +647,8 @@ class ArchivesScreen(QWidget):
             widget.setVisible(encrypting and not cbz)
         self.confirm.setVisible(encrypting and not cbz and not showing)
         self.encrypt_names.setVisible(encrypting and fmt == "7z")
+        self.delete_permanently.setVisible(
+            self.remove_originals.switch.isChecked())
         self.security_group.set_available(
             not cbz, reason="CBZ readers cannot open encrypted pages")
 
@@ -752,6 +777,8 @@ class ArchivesScreen(QWidget):
         destination = str(settings.get("destination") or "").strip()
         place = Path(destination).name if destination else "Same folder"
         retention = ("Originals kept" if settings.get("keep_originals", True)
+                     else "Originals deleted permanently"
+                     if settings.get("delete_permanently", False)
                      else "Originals removed")
         detail = " · ".join((
             FORMAT_SHORT.get(fmt, "ZIP"),

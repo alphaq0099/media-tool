@@ -50,6 +50,7 @@ class PlanRequest:
     video_external_subtitle: str = ""
     video_action: str = "convert"
     keep_originals: bool = True
+    delete_permanently: bool = False
     video_reuse_analysis: bool = False
     archive_mode: str = "combined"
     archive_name: str = "Archive"

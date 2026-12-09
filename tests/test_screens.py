@@ -474,11 +474,14 @@ def test_quality_and_format_are_saved_in_the_session(opened):
     _shell, view, screen = opened
     screen.quality.slider.setValue(72)
     screen.format_seg.set_index(2)
-    screen.keep_originals.switch.setChecked(False)
+    screen.delete_original.switch.setChecked(True)
     screen._changed()
     assert view.state.settings["image_quality"] == 72
     assert view.state.settings["extension"] == "png"
     assert view.state.settings["keep_originals"] is False
+    assert view.state.settings["delete_permanently"] is False
+    assert not screen.delete_permanently.isHidden()
+    assert screen.delete_permanently.isEnabled()
     assert screen.runbar._summary_labels[2][0].text() == "PNG · quality 72 · original size"
 
     # A theme switch rebuilds the pane; the draft must come back unchanged.
@@ -487,7 +490,7 @@ def test_quality_and_format_are_saved_in_the_session(opened):
     assert rebuilt is not screen
     assert rebuilt.format_seg.current() == 2
     assert rebuilt.quality.slider.value() == 72
-    assert rebuilt.keep_originals.switch.isChecked() is False
+    assert rebuilt.delete_original.switch.isChecked() is True
 
 
 def test_selection_and_removal_are_view_state_only(opened):
@@ -1087,6 +1090,35 @@ def test_archives_screen_matches_the_session(opened_archives):
     assert screen.mode_chip._text_label.text() == "ZIP · One archive"
     assert screen.runbar.primary.text() == "Start archiving"
     assert screen.runbar.primary.isEnabled()
+
+
+def test_archives_delete_permanently_only_appears_with_delete_original(opened_archives):
+    _shell, view, screen = opened_archives
+    assert screen.delete_permanently.isHidden()
+    assert screen.settings["keep_originals"] is True
+    assert "Originals kept" in screen.runbar._summary_labels[2][0].text()
+
+    screen.remove_originals.switch.setChecked(True)
+    screen._remove_changed(True)
+    assert not screen.delete_permanently.isHidden()
+    assert view.state.settings["keep_originals"] is False
+    assert view.state.settings["delete_permanently"] is False
+    assert "Originals removed" in screen.runbar._summary_labels[2][0].text()
+
+    screen.delete_permanently.switch.setChecked(True)
+    screen._permanent_changed(True)
+    assert view.state.settings["delete_permanently"] is True
+    assert "Originals deleted permanently" in screen.runbar._summary_labels[2][0].text()
+    assert screen._engine_settings()["delete_permanently"] is True
+
+    # Turning Delete original off retires the qualifying permanent choice.
+    screen.remove_originals.switch.setChecked(False)
+    screen._remove_changed(False)
+    assert screen.delete_permanently.switch.isChecked() is False
+    assert screen.delete_permanently.isHidden()
+    assert view.state.settings["keep_originals"] is True
+    assert view.state.settings["delete_permanently"] is False
+    assert "Originals kept" in screen.runbar._summary_labels[2][0].text()
 
 
 def test_archives_format_and_mode_coupling(opened_archives):
@@ -1755,6 +1787,24 @@ def test_select_ignores_the_wheel_until_its_list_is_open(opened_audio):
     wheel(120)
     assert combo.currentIndex() == before
     assert view.state.settings["audio_action"] == "trim"
+
+
+def test_delete_permanently_survives_a_theme_rebuild(opened):
+    """A restored draft keeps Delete permanent; the pair is re-derived on build."""
+    _shell, view, screen = opened
+    screen.delete_original.switch.setChecked(True)
+    screen._delete_changed(True)
+    screen.delete_permanently.switch.setChecked(True)
+    screen._changed()
+    assert view.state.settings["delete_permanently"] is True
+
+    view.retheme(view.shell.theme)
+    rebuilt = view.pane.screen
+    assert rebuilt is not screen
+    assert rebuilt.delete_original.switch.isChecked() is True
+    assert rebuilt.delete_permanently.switch.isChecked() is True
+    assert not rebuilt.delete_permanently.isHidden()
+    assert view.state.settings["delete_permanently"] is True
 
 
 def test_reset_restores_manifest_defaults(opened):

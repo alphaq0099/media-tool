@@ -738,9 +738,11 @@ def execute_job(store, job_id, cancelled=lambda: False, paused=lambda: False,
                                     lambda done, total: progress(item["id"], done, total), hook)
             else:
                 raise ValueError("Unsupported operation. No files were changed.")
+            permanent = bool(spec.get("delete_permanently", False))
             if job["adapter"] in ("images", "video") and not spec.get("keep_originals", True):
                 from .original_cleanup import cleanup_original
-                cleanup_message = cleanup_original(store, item["id"], cancelled, hook)
+                cleanup_message = cleanup_original(store, item["id"], cancelled, hook,
+                                                   permanent=permanent)
                 message = message.replace("Original kept.", "") + " " + cleanup_message
             store.set_item(item["id"], "succeeded", message)
             if job["adapter"] == "archives" and not spec.get("keep_originals", True):
@@ -750,7 +752,8 @@ def execute_job(store, job_id, cancelled=lambda: False, paused=lambda: False,
                 # leaves the originals in place with a note.
                 from .archive_cleanup import cleanup_archive
                 try:
-                    cleanup_archive(store, item["id"], cancelled, hook)
+                    cleanup_archive(store, item["id"], cancelled, hook,
+                                    permanent=bool(spec.get("delete_permanently", False)))
                 except Exception as cleanup_error:
                     store.set_item(
                         item["id"], "succeeded",

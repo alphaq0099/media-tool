@@ -603,7 +603,12 @@ class QueuePage(QWidget):
         if items:
             self.host.format.setCurrentText(json.loads(items[0]["spec"]).get("archive_format", "zip").upper().replace("7Z", "7z"))
         self.host.show_rename_results(items, job_id, archives=True)
-        self.host.status.setText("Saved archive results. Review source cleanup to move eligible originals to Recycle Bin / Trash.")
+        permanent = any(json.loads(item["spec"]).get("delete_permanently", False)
+                        for item in items)
+        self.host.status.setText(
+            "Saved archive results. Review source cleanup to delete eligible originals permanently."
+            if permanent else
+            "Saved archive results. Review source cleanup to move eligible originals to Recycle Bin / Trash.")
         self.hide()
 
     def preview_selected_undo(self):

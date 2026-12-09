@@ -244,7 +244,9 @@ def plan_video(records, request, cancelled=lambda: False):
                     output=str(parent / Path(item.output).name), parent=str(parent), parent_identity=identity(parent.stat())[:2],
                     name=item.source.name, tools=tools, crf=crf, preset=request.video_preset,
                     codec=request.video_codec, container=request.extension,
-                    threads=request.video_threads, audio_track=request.video_audio, keep_originals=request.keep_originals)
+                    threads=request.video_threads, audio_track=request.video_audio,
+                    keep_originals=request.keep_originals,
+                    delete_permanently=request.delete_permanently)
                 check_source(spec)
                 webm = request.extension == "webm"
                 info = probe(item.source.path, tools, cancelled, audio_layout=webm or remux, track_details=True, external_timing=external is not None)
@@ -323,7 +325,9 @@ def plan_video(records, request, cancelled=lambda: False):
                 if duration is None:
                     reason += " Duration unknown; progress will be indeterminate."
                 if not request.keep_originals:
-                    reason += " Original will move to the Recycle Bin only after this output is verified and saved."
+                    reason += (" Original will be deleted permanently after this output is verified and saved."
+                               if request.delete_permanently else
+                               " Original will move to the Recycle Bin only after this output is verified and saved.")
                 review = bool(losses) and not request.video_allow_omissions
                 if review:
                     reason += " Review Stream details, then enable Allow omitted tracks to continue."

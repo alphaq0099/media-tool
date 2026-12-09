@@ -334,13 +334,13 @@ class PlanningUI:
         self.settings_layout.insertWidget(self.settings_layout.indexOf(self.keep), self.video_panel)
         from .audio_ui import AudioControls
         self.audio_controls = AudioControls(self)
-        self.original_cleanup_hint = QLabel("Unchecked: originals move to the Recycle Bin after verified success.")
+        self.original_cleanup_hint = QLabel("Delete original: verified sources move to the Recycle Bin after success. Delete permanently skips it.")
         self.original_cleanup_hint.setWordWrap(True)
         self.settings_layout.insertWidget(self.settings_layout.indexOf(self.keep) + 1, self.original_cleanup_hint)
         self.original_cleanup_hint.hide()
         from .archive_ui import ArchiveControls
         self.archive_controls = ArchiveControls(self)
-        self.keep.toggled.connect(lambda: self.original_cleanup_hint.setVisible(self.tool in ("Images", "Video") and not self.keep.isChecked()))
+        self.keep.toggled.connect(self._delete_toggled)
         for control, signal in ((self.video_speed, "currentIndexChanged"), (self.video_threads, "valueChanged"),
                                 (self.keep, "toggled"), (self.video_omissions, "toggled")):
             getattr(control, signal).connect(self.invalidate_plan)
@@ -463,6 +463,7 @@ class PlanningUI:
         for control in (self.destination_label, self.destination, self.browse_button, self.keep):
             control.setVisible(title != "Rename")
         self.keep.setVisible(title in ("Images", "Video"))
+        self.permanent.setVisible(title in ("Images", "Video") and self.keep.isChecked())
         self.recursive.setVisible(title != "Archives")
         self.add_button.setToolTip('Choose files and folders together. Drop them onto Files to add them directly.')
         self.open_folder_action.setToolTip(
@@ -483,7 +484,7 @@ class PlanningUI:
         if self.document_controls is not None:
             self.document_controls.update_visibility()
         self.archive_controls.update_visibility()
-        self.original_cleanup_hint.setVisible(title in ("Images", "Video") and not self.keep.isChecked())
+        self.original_cleanup_hint.setVisible(title in ("Images", "Video") and self.keep.isChecked())
         self.preview_table.setColumnHidden(3, title == "Rename")
         self.plan_model.contents_mode = title == "Archives"
         self.plan_model.audio_mode = title == "Audio"
@@ -695,7 +696,10 @@ class PlanningUI:
         self.keep.setEnabled(not working and self.tool in ("Images", "Video"))
         editing=self.editing_workflow()
         self.keep.setVisible(not editing and self.tool in ('Images','Video'))
-        self.original_cleanup_hint.setVisible(not editing and self.tool in ('Images','Video') and not self.keep.isChecked())
+        self.permanent.setEnabled(not working and self.tool in ("Images", "Video"))
+        self.permanent.setVisible(not editing and self.tool in ('Images','Video')
+                                   and self.keep.isChecked())
+        self.original_cleanup_hint.setVisible(not editing and self.tool in ('Images','Video') and self.keep.isChecked())
         self.workflow_policy.setVisible(editing)
         self.collision_label.setVisible(not editing)
         self.collision.setVisible(not editing)
@@ -752,6 +756,14 @@ class PlanningUI:
         if self.tool != "Rename":
             self.settings.setValue("output_folder", self.destination.text().strip())
 
+    def _delete_toggled(self, checked: bool) -> None:
+        """Retire a permanent delete chosen only to qualify the switch being off."""
+        if not checked and self.permanent.isChecked():
+            self.permanent.setChecked(False)
+        self.permanent.setVisible(bool(checked) and self.tool in ("Images", "Video"))
+        self.original_cleanup_hint.setVisible(
+            self.tool in ("Images", "Video") and bool(checked))
+
     def _destination_hint(self, *args):
         if self.tool == "Archives":
             self.destination.setToolTip(self.destination.text().strip() or "Blank: combined archives save beside the first input in sorted order; separate archives save beside each input. Type, paste or browse to an existing folder to override.")
@@ -788,7 +800,9 @@ class PlanningUI:
                            video_crf=int(self.detail.currentData() or 23) if operation == "video" else 23,
                            video_preset=self.video_speed.currentData(), video_threads=self.video_threads.value(),
                            video_audio=1, video_allow_omissions=self.video_omissions.isChecked(),
-                           keep_originals=True if operation in ("archives", "audio", "documents") else self.keep.isChecked(),
+                           keep_originals=True if operation in ("archives", "audio", "documents") else not self.keep.isChecked(),
+                           delete_permanently=(self.keep.isChecked() and self.permanent.isChecked()
+                                               and operation not in ("archives", "audio", "documents")),
                            video_audio_mode=self.video_audio_mode.currentData(), video_audio_tracks=self.video_audio_tracks.text(),
                            video_subtitle_mode=self.video_subtitle_mode.currentData(), video_subtitle_tracks=self.video_subtitle_tracks.text(),
                            video_external_enabled=self.video_external_enabled.isChecked(), video_external_subtitle=self.video_external_subtitle.text(),
@@ -997,7 +1011,7 @@ class PlanningUI:
                     queue._next()
             else:
                 action = "Processing documents" if adapter=="documents" else "Copying audio tracks" if title == "Copy audio tracks" else "Processing audio tracks" if adapter == "audio" else "Archiving files" if adapter == "archives" else "Remuxing files" if title == "Remux videos" else "Converting files"
-                self.status.setText(action + (". Originals are kept…" if adapter in ("archives", "audio", "documents") or self.keep.isChecked() else ". Originals move to Recycle Bin after verification…"))
+                self.status.setText(action + (". Originals are kept…" if adapter in ("archives", "audio", "documents") or not self.keep.isChecked() else ". Originals deleted permanently after verification…" if self.permanent.isChecked() else ". Originals move to Recycle Bin after verification…"))
                 self.progress.setRange(0, 100)
                 self.progress.setValue(0)
                 queue.start_single(job_id)

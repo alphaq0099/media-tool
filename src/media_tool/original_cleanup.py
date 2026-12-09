@@ -16,12 +16,24 @@ def move_to_trash(path):
     return file.fileName()
 
 
-def cleanup_original(store, item_id, cancelled, hook=lambda point: None):
+def remove_permanently(path):
+    """Delete the file outright, with no Recycle Bin copy to restore from."""
+    os.unlink(str(path))
+    return str(path)
+
+
+def remove_source(path, permanent=False):
+    """Remove a verified source, either restorably or permanently."""
+    return remove_permanently(path) if permanent else move_to_trash(path)
+
+
+def cleanup_original(store, item_id, cancelled, hook=lambda point: None, permanent=False):
     row = store.item(item_id)
     spec = json.loads(row["spec"])
     prior = json.loads(row["original_cleanup"]) if row["original_cleanup"] else {}
-    if prior.get("state") == "moved":
-        return "Original moved to Recycle Bin / Trash."
+    if prior.get("state") in ("moved", "deleted"):
+        return ("Original deleted permanently." if prior["state"] == "deleted"
+                else "Original moved to Recycle Bin / Trash.")
 
     def record(state, message, **data):
         current = store.item(item_id)
@@ -56,7 +68,8 @@ def cleanup_original(store, item_id, cancelled, hook=lambda point: None):
         check_source(spec)
         if cancelled():
             return record("kept", "Original kept: cleanup cancelled after the output was saved.")
-        record("pending", "Verified output saved; moving original to Recycle Bin.")
+        record("pending", "Verified output saved; deleting original permanently."
+               if permanent else "Verified output saved; moving original to Recycle Bin.")
         hook("original_cleanup_prepared")
         check_source(spec)
         if hash_file(spec["output"], cancelled) != row["digest"]:
@@ -68,10 +81,13 @@ def cleanup_original(store, item_id, cancelled, hook=lambda point: None):
         check_source(spec)
         if cancelled():
             return record("kept", "Original kept: cleanup cancelled after the output was saved.")
-        destination = move_to_trash(Path(spec["source"]))
-        hook("original_trashed")
+        destination = remove_source(Path(spec["source"]), permanent=permanent)
+        hook("original_trashed" if not permanent else "original_deleted")
+        if permanent:
+            return record("deleted", "Original deleted permanently.", trash_path=destination)
         return record("moved", "Original moved to Recycle Bin / Trash.", trash_path=destination)
     except Exception as error:
-        # Output success is independent of optional cleanup. No permanent-delete
-        # fallback and no failed-conversion retry solely because trash failed.
+        # Output success is independent of optional cleanup. A failed permanent
+        # delete or trash leaves the source in place and records a note; this
+        # never turns a saved output into a failed conversion.
         return record("kept", f"Verified output saved; original cleanup skipped: {error}. Original kept if still present.")

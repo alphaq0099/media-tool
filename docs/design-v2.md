@@ -629,7 +629,8 @@ Rules the screens follow:
 - New inputs (dropped files, a scanned folder) are selected by default; removing one never
   re-selects the remainder. All/Images/Issues filters are view-only.
 - Images maps one-to-one onto its manifest: WebP/JPEG/PNG, quality, resize mode with fit/percent
-  fields, EXIF and profile switches, destination, keep originals, unique-name conflict, reset.
+  fields, EXIF and profile switches, destination, delete original with delete permanently,
+  unique-name conflict, reset.
 - Video maps one-to-one onto its manifest too: Convert/Remux, MP4/MKV/WebM, H.264/H.265/VP9,
   Quality (CRF) or target size in MB/MiB, speed, resize, audio/subtitle track selection,
   omitted-track consent, destination and conflict rules. Incompatible container/codec pairs are
@@ -982,14 +983,20 @@ there dead.
   into the watch folder because the watcher never descends.
 - **Archive format order is `ZIP, 7z, CBZ`** in both engines and their manifests. CBZ stays last
   because it is the specialised comic target.
-- **Originals are a real choice.** Batch Archives replaces the decorative `Keep originals` switch
-  with `Remove originals after archiving`; Live Archive keeps its functional `Keep originals`
-  under `After archiving`. Both use the same verified cleanup pass: it runs only after the archive
-  is fully verified and committed, moves only included source files to the Recycle Bin / Trash,
-  leaves excluded files and folder shells alone, and records a per-file ledger. If cleanup fails
-  or is cancelled, the archive stays succeeded and the remaining originals stay where they are
-  with a note. The explicit Results cleanup action remains for archives created before the option
-  was set.
+- **Originals are a real choice.** Every screen that offers source cleanup uses the same pair:
+  `Delete original`, and under it `Delete permanently`. `Delete permanently` only appears while
+  `Delete original` is on, and switching `Delete original` off clears and hides it so a later
+  re-enable starts restorable. Batch Archives, Live Archive's `After archiving` group, Images and
+  Video all run the same verified cleanup pass: it runs only after the output is fully verified and
+  committed, removes only included source files, leaves excluded files and folder shells alone, and
+  records a per-file ledger. `Delete permanently` skips the Recycle Bin / Trash and unlinks the
+  verified source directly, so the output becomes the only copy. If cleanup fails or is cancelled,
+  the output stays succeeded and the remaining originals stay where they are with a note; a failed
+  permanent delete also leaves the file in place rather than half-removing it. Workflows always keep
+  originals, so a workflow step that asks for permanent deletion is rejected. Audio and Documents
+  keep their `Delete original` row disabled because neither engine deletes sources. The explicit
+  Results cleanup action remains for archives created before the option was set, and it follows the
+  permanent flag saved with each job.
 - The Documents order is the only visible reorder: `Metadata`, `Optimize` and `OCR` now sit before
   `Security`, matching the shared slot grammar.
 
@@ -997,11 +1004,16 @@ there dead.
 
 ## 10. Testing
 
-- Existing pytest suite must stay green at every milestone. Last run: 1291 collected, 1284
-  passed, 7 skipped (full suite on Windows). The password-transport pass replaced the console
-  worker with a stdin pipe (the encrypted-append stall), so the console-window tests gave way to
-  `tests/test_archive_password_transport.py`: the two-prompt append, Unicode round-trip, pipe-only
-  spawn with no new console, and a wrong password failing rather than waiting. The archive-layout review pass returned
+- Existing pytest suite must stay green at every milestone. Last run: 1299 collected, 1290
+  passed, 7 skipped, 2 transient remux-timing failures (full suite on Windows; both re-ran clean in
+  isolation). The delete-original pass split the single retention switch into `Delete original` +
+  `Delete permanently` on Archives, Live Archive, Images and Video, added the permanent-delete
+  cleanup path (unlink after verification, no Recycle Bin copy), kept it out of workflows, and
+  added tests for the mode side of the pair. That pass came on top of the password-transport pass,
+  which replaced the console worker with a stdin pipe (the encrypted-append stall), so the
+  console-window tests gave way to `tests/test_archive_password_transport.py`: the two-prompt
+  append, Unicode round-trip, pipe-only spawn with no new console, and a wrong password failing
+  rather than waiting. The archive-layout review pass returned
   the batch drop-zone to the canvas, removed both panel `Source` groups, gave Live Archive its own
   canvas intake card (drop + watch folder + add files), and made every select row paint the same
   surface whatever the field holds. That pass added the uniform-popup, popup-click, compact

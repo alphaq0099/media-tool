@@ -64,6 +64,7 @@ DEFAULTS: dict[str, Any] = {
     "archive_encrypt_names": True,
     "password": "",
     "keep_originals": True,
+    "delete_permanently": False,
     "skip_existing": True,
     "settle_seconds": 2,
 }
@@ -564,8 +565,8 @@ class LiveArchiveScreen(QWidget):
         browse_destination.clicked.connect(self.browse_destination)
         output.add(browse_destination)
         keep_originals = SwitchRow(
-            self.theme, "Keep originals",
-            note="Set under After archiving", checked=True)
+            self.theme, "Delete original",
+            note="Set under After archiving", checked=False)
         set_available(keep_originals, False, "Set under After archiving")
         output.add(keep_originals)
         unique = SwitchRow(
@@ -576,12 +577,19 @@ class LiveArchiveScreen(QWidget):
 
         keep = inspector.add_group("After archiving")
         self.after_group = keep
-        self.keep_switch = SwitchRow(
-            self.theme, "Keep originals",
-            note="When off, verified source files move to the Recycle Bin",
-            checked=bool(self.settings.get("keep_originals", True)))
-        self.keep_switch.switch.toggled.connect(self._keep_changed)
-        keep.add(self.keep_switch)
+        self.delete_switch = SwitchRow(
+            self.theme, "Delete original",
+            note="When on, verified source files are removed after archiving",
+            checked=not bool(self.settings.get("keep_originals", True)))
+        self.delete_switch.switch.toggled.connect(self._delete_changed)
+        keep.add(self.delete_switch)
+        self.permanent_switch = SwitchRow(
+            self.theme, "Delete permanently",
+            note="Skips the Recycle Bin; the archive becomes the only copy",
+            checked=bool(self.settings.get("delete_permanently", False)))
+        self.permanent_switch.switch.toggled.connect(self._permanent_changed)
+        keep.add(self.permanent_switch)
+        self.permanent_switch.setVisible(self.delete_switch.switch.isChecked())
         self.skip_switch = SwitchRow(
             self.theme, "Skip files already present",
             note="Only files that arrive while watching are archived",
@@ -729,8 +737,22 @@ class LiveArchiveScreen(QWidget):
         self.settings["settle_seconds"] = int(value)
         self._remember()
 
-    def _keep_changed(self, checked: bool) -> None:
-        self.settings["keep_originals"] = bool(checked)
+    def _delete_changed(self, checked: bool) -> None:
+        self.settings["keep_originals"] = not bool(checked)
+        # Turning Delete original off also retires a permanent delete that was
+        # only chosen to qualify it, so a later re-enable starts restorable.
+        # The switch does not emit toggled for a programmatic change, so clear
+        # the saved setting here too rather than relying on another handler.
+        if not checked:
+            self.permanent_switch.switch.setChecked(False)
+            self.settings["delete_permanently"] = False
+        self.permanent_switch.setVisible(bool(checked))
+        self._remember()
+
+    def _permanent_changed(self, checked: bool) -> None:
+        # A permanent delete only means anything while Delete original is on.
+        self.settings["delete_permanently"] = bool(checked) and bool(
+            self.delete_switch.switch.isChecked())
         self._remember()
 
     def _skip_changed(self, checked: bool) -> None:
@@ -1103,8 +1125,7 @@ class LiveArchiveScreen(QWidget):
             else "not set")
         self.detail_format.setText(f"{fmt.upper()} · {level}")
         self.detail_originals.setText(
-            "kept after verify" if self.settings.get("keep_originals", True)
-            else "moved to Trash after verify")
+            self._retention_detail())
 
         self._sync_inspector_summaries()
         self._sync_archives(snapshot.get("archives") or [])
@@ -1129,9 +1150,21 @@ class LiveArchiveScreen(QWidget):
             f"{level_label.split(' (')[0]} · {limit} MB")
         self.security_group.set_summary(self._security_summary())
         self.output_group.set_summary(destination.name or "Archives subfolder")
-        self.after_group.set_summary(
-            "Keep originals" if self.settings.get("keep_originals", True)
-            else "Move to Trash")
+        self.after_group.set_summary(self._retention_summary())
+
+    def _retention_detail(self) -> str:
+        if self.settings.get("keep_originals", True):
+            return "kept after verify"
+        if self.settings.get("delete_permanently", False):
+            return "deleted permanently after verify"
+        return "moved to Trash after verify"
+
+    def _retention_summary(self) -> str:
+        if self.settings.get("keep_originals", True):
+            return "Keep originals"
+        if self.settings.get("delete_permanently", False):
+            return "Delete permanently"
+        return "Move to Trash"
 
     def _sync_summary(self) -> None:
         if not hasattr(self, "runbar"):
@@ -1269,6 +1302,9 @@ class LiveArchiveScreen(QWidget):
             "failed": ("alert", self.theme.danger),
             "rollover": ("alert", self.theme.warn),
             "settled": ("clock", self.theme.text_3),
+            "trashed": ("check", self.theme.text_3),
+            "deleted": ("check", self.theme.text_3),
+            "kept": ("alert", self.theme.warn),
         }.get(action, ("clock", self.theme.text_3))
         line.addWidget(icon_label(self.theme, glyph, 13, colour))
         source = str(row.get("source") or "")
@@ -1291,6 +1327,14 @@ class LiveArchiveScreen(QWidget):
             settle = int(float(self.settings.get("settle_seconds") or 2))
             text.setText(f"Waiting for <b>{name}</b> to settle "
                          f"{muted}· {settle} s</span>")
+        elif action == "trashed":
+            text.setText(f"<b>{name}</b> trashed")
+        elif action == "deleted":
+            text.setText(f"<b>{name}</b> deleted permanently")
+        elif action == "kept":
+            text.setText(f"<b>{name}</b> kept "
+                         f'<span style="color:{self.theme.warn}">'
+                         f"{row.get('message') or ''}</span>")
         elif action == "rollover":
             target = str(row.get("target") or "")
             text.setText(f"<b>{row.get('message') or 'Archive full'}</b> "

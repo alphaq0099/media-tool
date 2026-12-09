@@ -62,6 +62,7 @@ DEFAULTS: dict[str, Any] = {
     "resize_aspect": True,
     "resize_no_upscale": True,
     "keep_originals": True,
+    "delete_permanently": False,
     "collision": "unique",
 }
 
@@ -298,11 +299,20 @@ class ImagesScreen(QWidget):
         browse = Button(self.theme, "Browse folder…", variant="ghost", small=True)
         browse.clicked.connect(self.browse_destination)
         output.add(browse)
-        self.keep_originals = SwitchRow(
-            self.theme, "Keep originals",
-            checked=bool(self.settings.get("keep_originals", True)))
-        self.keep_originals.switch.toggled.connect(self._changed)
-        output.add(self.keep_originals, gap=0)
+        self.delete_original = SwitchRow(
+            self.theme, "Delete original",
+            note="After each converted file is verified and saved",
+            checked=not bool(self.settings.get("keep_originals", True)))
+        self.delete_original.switch.toggled.connect(self._delete_changed)
+        output.add(self.delete_original, gap=0)
+        self.delete_permanently = SwitchRow(
+            self.theme, "Delete permanently",
+            note="Skips the Recycle Bin; the converted file becomes the only copy",
+            checked=bool(self.settings.get("delete_permanently", False)))
+        self.delete_permanently.switch.toggled.connect(self._changed)
+        output.add(self.delete_permanently)
+        self.delete_permanently.setVisible(
+            self.delete_original.switch.isChecked())
         self.unique = SwitchRow(
             self.theme, "Unique name on conflict",
             note="Never overwrite an existing file",
@@ -356,7 +366,9 @@ class ImagesScreen(QWidget):
             "resize_percent": _whole(self.scale.edit.text(), 50),
             "resize_aspect": self.aspect.switch.isChecked(),
             "resize_no_upscale": self.no_upscale.switch.isChecked(),
-            "keep_originals": self.keep_originals.switch.isChecked(),
+            "keep_originals": not self.delete_original.switch.isChecked(),
+            "delete_permanently": (self.delete_original.switch.isChecked()
+                                   and self.delete_permanently.switch.isChecked()),
             "collision": "unique" if self.unique.switch.isChecked() else "skip",
         }
 
@@ -372,9 +384,17 @@ class ImagesScreen(QWidget):
         self.settings["_selection_known"] = True
         self._remember(settings=dict(self.settings), selected=self._selection())
 
+    def _delete_changed(self, checked: bool) -> None:
+        if not checked:
+            self.delete_permanently.switch.setChecked(False)
+        self.delete_permanently.setVisible(bool(checked))
+        self._changed()
+
     def _changed(self, *_args) -> None:
         if not hasattr(self, "destination"):
             return
+        if hasattr(self, "delete_permanently"):
+            self.delete_permanently.setVisible(self.delete_original.switch.isChecked())
         self._sync_settings()
         self._sync_summaries()
         self._update_summary()
@@ -493,7 +513,9 @@ class ImagesScreen(QWidget):
             size = f"{int(settings.get('resize_percent', 50))}%"
         else:
             size = "original size"
-        keep = "keep originals" if settings.get("keep_originals") else "recycle originals"
+        keep = ("keep originals" if settings.get("keep_originals")
+                else "delete permanently" if settings.get("delete_permanently")
+                else "recycle originals")
         return (
             (f"{count} file{'s' if count != 1 else ''}", "strong"),
             ("→", "sep"),

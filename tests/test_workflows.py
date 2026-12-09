@@ -125,6 +125,24 @@ def test_rename_must_not_be_first_and_changed_inputs_are_rejected(tmp_path):
     finally:store.close()
 
 
+def test_workflows_refuse_or_normalise_permanent_delete_steps(tmp_path):
+    """A workflow always keeps originals; a Delete permanently step never applies."""
+    source=image(tmp_path/'original.png')
+    # Selecting the pair in a screen and adding the step normalises it back to
+    # keeping originals, so a workflow can never delete a root input.
+    spec=workflow_snapshot([source],[step('images',keep_originals=False,
+                                         delete_permanently=True)])
+    assert spec[0]['request']['keep_originals'] is True
+    assert spec[0]['request']['delete_permanently'] is False
+    # A hand-edited or restored spec that still asks for it is rejected outright.
+    from media_tool.workflows import validate_specs
+    saved=[dict(spec[0])]
+    saved[0]['request']=dict(spec[0]['request'],keep_originals=False,
+                             delete_permanently=True)
+    with pytest.raises(ValueError,match='keep originals'):
+        validate_specs(saved)
+
+
 def test_embedded_queue_and_workflow_ui(window,tmp_path):
     source=image(tmp_path/'source.png')
     window.model.append([source])
