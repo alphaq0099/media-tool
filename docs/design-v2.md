@@ -875,6 +875,10 @@ Rules the code enforces:
   archive as they arrive; when that archive reaches the limit, the next batch joins the next
   name. Names roll as `Inbox.zip`, `Inbox1.zip`, `Inbox2.zip` (the format follows
   `archive_format`), and `rollovers` counts the archives that reached the limit.
+- A staged batch is written when the settle queue empties **or** after it has waited one settle
+  window (`max(0.5 s, settle_seconds)`), whichever comes first. Flushing only on an empty queue
+  stranded every file behind a continuous stream — a big copy of many videos stages faster than it
+  settles, so nothing archived until Stop drained it.
 - Appending is copy-on-write: the existing archive is copied to a `.part` file, extended,
   verified and only then swapped in. ZIP keeps the old compressed entries byte-for-byte; 7z
   and encrypted archives append through 7-Zip. A failed append leaves the previous archive
@@ -895,7 +899,9 @@ Rules the code enforces:
   with cancellation disabled before joining, so a stop never loses a verified file.
 - The journal records settled, archived, rollover and failed rows; the feed and the log sheet
   show one row per file by hiding a settled row once that file has an archived or failed row.
-  A rollover row names the triggering file as `source` and the filled archive in `message`.
+  A settled row means the quiet window finished, so it reads "settled · queued for the archive",
+  not "waiting to settle". A rollover row names the triggering file as `source` and the filled
+  archive in `message`.
 - The watcher's `Archives` breadcrumb calls `open_in_tab(tab, "archives")`, reactivating the
   Archives session that opened it — Mode select and draft intact — rather than leaving a dead end.
   The watcher inspector also keeps the same Mode select with Live as its current option; choosing

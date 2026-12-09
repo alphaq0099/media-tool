@@ -214,6 +214,10 @@ class LiveArchiveService:
         self.stats = Stats()
         self._queue = queue or SettleQueue(
             float(settings.get("settle_seconds") or 2), clock=clock)
+        # A staged batch waits at most this long for siblings before it is
+        # written, so a steady stream cannot delay archiving forever.
+        self._flush_grace = max(0.5, float(self._queue.settle))
+        self._pending_since: float | None = None
         self._lock = threading.Lock()
         self._wake = threading.Condition(self._lock)
         self._flush_lock = threading.Lock()
@@ -294,6 +298,7 @@ class LiveArchiveService:
             worker.join(STOP_GRACE)
         self._queue.clear()
         self.stats.pending = 0
+        self._pending_since = None
         if self._state != "error":
             self._set_state("stopped")
         self._publish_stats()
@@ -394,14 +399,24 @@ class LiveArchiveService:
     def _work(self) -> None:
         try:
             while not self._shutdown.is_set():
-                delay = self._queue.next_delay(self._clock())
+                now = self._clock()
+                delay = self._queue.next_delay(now)
+                # A staged batch whose grace has run out is due even while new
+                # arrivals keep the settle queue busy.
+                if self._pending_since is not None and not self._paused:
+                    # Never sleep past the grace deadline. Clamped above zero so
+                    # an already-due batch cannot spin this loop.
+                    due = max(0.01, self._pending_since + self._flush_grace - now)
+                    delay = due if delay is None else min(delay, due)
                 with self._wake:
                     if self._shutdown.is_set():
                         break
                     if self._paused or delay is None:
                         self._wake.wait()
-                    elif delay > 0:
-                        self._wake.wait(delay)
+                    else:
+                        # Even a zero delay waits briefly, so a ready path that
+                        # cannot be staged yet cannot spin this loop hot.
+                        self._wake.wait(max(0.01, delay))
                 if self._shutdown.is_set():
                     break
                 if self._paused:
@@ -411,7 +426,13 @@ class LiveArchiveService:
                         break
                     self._stage(path)
                     self._update_pending()
-                if not len(self._queue) and self._pending:
+                # Flush when the arrivals stop, or when the oldest staged file
+                # has waited its grace. Flushing only on an empty queue stranded
+                # every file behind a steady stream until Stop drained it.
+                if self._pending and (
+                        not len(self._queue)
+                        or (self._pending_since is not None
+                            and self._clock() - self._pending_since >= self._flush_grace)):
                     self._flush()
         finally:
             self._drain()
@@ -436,6 +457,8 @@ class LiveArchiveService:
             return
         self._handled[key] = signature
         size = int(info.st_size)
+        if not self._pending:
+            self._pending_since = self._clock()
         self._pending.append(source)
         self._pending_bytes += size
         self._record("settled", source, size=size,
@@ -450,11 +473,13 @@ class LiveArchiveService:
             self._flush_lock.acquire()
         try:
             if not self._pending:
+                self._pending_since = None
                 return
             batch = list(self._pending)
             total = self._pending_bytes
             self._pending.clear()
             self._pending_bytes = 0
+            self._pending_since = None
             name = self._active_archive_name()
             cancelled = (self._shutdown.is_set if allow_cancel
                          else (lambda: False))
@@ -467,6 +492,8 @@ class LiveArchiveService:
                 # A stop interrupted the write. Keep the batch for the drain.
                 self._pending = batch + self._pending
                 self._pending_bytes += total
+                if self._pending:
+                    self._pending_since = self._clock()
                 return
             if outcome.ok:
                 target = outcome.target

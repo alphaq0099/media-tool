@@ -323,6 +323,42 @@ def test_a_batch_can_cross_the_limit_without_splitting(tmp_path):
     assert rollover and "reached 1 MB" in rollover[0]["message"]
 
 
+def test_a_steady_stream_still_archives_while_it_arrives(tmp_path):
+    """A file must not wait behind arrivals that never let the queue empty.
+
+    The worker used to flush only when the settle queue was empty, so a
+    continuous stream (a large copy of many videos) staged files and archived
+    nothing until Stop drained them. Siblings may still group, but the batch
+    has to land during the stream.
+    """
+    recorder = Recorder()
+    settings, watch, _destination = _workspace(tmp_path)
+    # Arrivals every 0.1 s with a 0.2 s window keep at least one path pending,
+    # so the old "flush only when empty" rule never fired during the stream.
+    settings["settle_seconds"] = 0.2
+    service, _journal, _watch, _destination = _service(
+        tmp_path, recorder, settings=settings)
+    service.start()
+    try:
+        for n in range(20):
+            source = watch / f"clip_{n:02d}.bin"
+            source.write_bytes(b"x" * 10)
+            service._on_add(source)
+            time.sleep(0.1)
+        # 0.05 s after the last arrival the queue is still busy; the grace
+        # window should already have flushed most of the stream.
+        time.sleep(0.05)
+        archived = service.snapshot()["stats"]["archived"]
+        assert archived >= 10, (archived, service.snapshot())
+        # The rest lands once arrivals stop, without a stop.
+        assert _wait(lambda: service.snapshot()["stats"]["archived"] >= 20,
+                     timeout=5.0), service.snapshot()
+    finally:
+        service.stop()
+    # Grouping is kept: far fewer archive calls than files.
+    assert len(recorder.calls) < 20, recorder.calls
+
+
 def test_pause_still_settles_but_stops_archiving(tmp_path):
     recorder = Recorder()
     service, _journal, watch, _destination = _service(tmp_path, recorder)

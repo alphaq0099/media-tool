@@ -1324,9 +1324,7 @@ class LiveArchiveScreen(QWidget):
             detail += f" {muted}· {readable_size(int(row.get('size') or 0))}</span>"
             text.setText(f"<b>{name}</b> archived{detail}")
         elif action == "settled":
-            settle = int(float(self.settings.get("settle_seconds") or 2))
-            text.setText(f"Waiting for <b>{name}</b> to settle "
-                         f"{muted}· {settle} s</span>")
+            text.setText(f"<b>{name}</b> settled {muted}· queued for the archive</span>")
         elif action == "trashed":
             text.setText(f"<b>{name}</b> trashed")
         elif action == "deleted":
