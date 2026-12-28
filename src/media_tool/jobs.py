@@ -212,7 +212,7 @@ class Store:
                 raise ValueError("Folder jobs require unique sources/outputs inside one root.")
         job_id = uuid.uuid4().hex
         lane_position = self.db.execute(
-            "SELECT COALESCE(MAX(lane_position),0)+1 FROM jobs WHERE session_id=?",
+            "SELECT COALESCE(MAX(lane_position),0)+1 FROM jobs WHERE session_id IS ?",
             (session_id,)).fetchone()[0]
         self.db.execute(
             "INSERT INTO jobs(id,title,adapter,created,state,session_id,lane_position)"
@@ -319,7 +319,7 @@ class Store:
 
     def session_jobs(self, session_id):
         return [dict(row) for row in self.db.execute(
-            "SELECT * FROM jobs WHERE session_id=? ORDER BY lane_position,created,id",
+            "SELECT * FROM jobs WHERE session_id IS ? ORDER BY lane_position,created,id",
             (session_id,))]
 
     def save_window(self, key, geometry):

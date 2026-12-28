@@ -21,7 +21,12 @@ from typing import Callable, Iterable
 
 
 def _default_stat(path: Path) -> os.stat_result:
-    return path.stat()
+    return path.lstat()
+
+
+def _is_regular(info: os.stat_result) -> bool:
+    return (stat_module.S_ISREG(info.st_mode)
+            and not (getattr(info, "st_file_attributes", 0) & 0x400))
 
 
 def _key(path: Path) -> str:
@@ -66,10 +71,12 @@ class SettleQueue:
         candidate = Path(path)
         try:
             info = self._stat(candidate)
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
             self.forget(candidate)
             return False
-        if not stat_module.S_ISREG(info.st_mode):
+        except OSError:
+            return False
+        if not _is_regular(info):
             return False
         timestamp = self._clock() if now is None else now
         key = _key(candidate)
@@ -104,10 +111,12 @@ class SettleQueue:
                 continue
             try:
                 info = self._stat(entry.path)
-            except OSError:
+            except (FileNotFoundError, NotADirectoryError):
                 self.forget(entry.path)
                 continue
-            if not stat_module.S_ISREG(info.st_mode):
+            except OSError:
+                continue
+            if not _is_regular(info):
                 self.forget(entry.path)
                 continue
             signature = (int(info.st_size), int(info.st_mtime_ns))

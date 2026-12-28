@@ -151,10 +151,9 @@ def run_archive(store, item, cancelled, progress, hook=lambda point: None):
     checkpoint(cancelled)
     if os.path.lexists(output):
         raise FileExistsError("ZIP output appeared after preview; existing file kept.")
-    if spec["level"] == 0:
-        needed = spec["total_bytes"] + sum(200 + 2 * len(e["name"].encode("utf-8")) for e in spec["manifest"]["entries"]) + 1024**2
-        if shutil.disk_usage(parent).free < needed:
-            raise OSError(f"Not enough free space for a Store ZIP: allow at least {needed:,} bytes, including overhead.")
+    needed = spec["total_bytes"] + sum(200 + 2 * len(e["name"].encode("utf-8")) for e in spec["manifest"]["entries"]) + 1024**2
+    if shutil.disk_usage(parent).free < needed:
+        raise OSError(f"Not enough free space for this archive: allow at least {needed:,} bytes, including overhead.")
     temp = parent / f".mediatool-{item['job_id']}-{item['id']}-{uuid.uuid4().hex}.part"
     check_manifest(spec, temp, cancelled)
     with temp.open("xb") as destination:

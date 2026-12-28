@@ -409,7 +409,8 @@ class ImagesScreen(QWidget):
         self.resize_group.set_summary(
             {"none": "Keep original", "dimensions": "Fit within",
              "percent": "Percent"}[mode])
-        keeping = self.keep_exif.switch.isChecked()
+        keeping = (self.keep_exif.switch.isChecked()
+                   and self.keep_profile.switch.isChecked())
         self.metadata_group.set_summary("Preserve" if keeping else "Strip")
         destination = self.destination.edit.text().strip()
         self.output_group.set_summary(
@@ -700,10 +701,27 @@ class ImagesScreen(QWidget):
                 specs.append(dict(spec))
         return specs
 
-    def _start_plan(self, plan) -> None:
+    def _start_plan(self, plan, *, confirmed: bool = False) -> None:
         specs = self._specs(plan)
         if not specs:
             self._show_plan(plan)
+            return
+        if (not confirmed
+                and not self.settings.get("keep_originals", True)
+                and self.settings.get("delete_permanently", False)):
+            self.view.show_sheet(
+                "Delete originals permanently?",
+                f"{len(specs)} source file{'s' if len(specs) != 1 else ''} will bypass the Recycle Bin",
+                label(
+                    "Verified original images will be deleted permanently after conversion. "
+                    "This cannot be undone.",
+                    size=12, color=self.theme.text_2, wrap=True,
+                ),
+                "Turn off Delete permanently to keep a Recycle Bin copy instead.",
+                [("Cancel", self.view.close_sheet, False),
+                 ("Start & delete permanently",
+                  lambda: self._start_plan(plan, confirmed=True), True)],
+            )
             return
         extension = str(self.settings.get("extension", "webp")).upper()
         title = f"{len(specs)} images → {extension}"

@@ -1005,17 +1005,34 @@ class ArchivesScreen(QWidget):
                 specs.append(dict(spec))
         return specs
 
-    def _start_plan(self, plan) -> None:
+    def _start_plan(self, plan, *, confirmed: bool = False) -> None:
         specs = self._specs(plan)
         if not specs:
             self._show_plan(plan)
+            return
+        settings = self._ui_settings()
+        if (not confirmed
+                and not settings.get("keep_originals", True)
+                and settings.get("delete_permanently", False)):
+            self.view.show_sheet(
+                "Delete originals permanently?",
+                f"{len(specs)} archive{'s' if len(specs) != 1 else ''} will delete verified sources permanently",
+                label(
+                    "Verified source files will be deleted permanently (skipping the Recycle Bin) "
+                    "after the archive is committed. This cannot be undone.",
+                    size=12, color=self.theme.text_2, wrap=True,
+                ),
+                "Turn off Delete permanently to keep a Recycle Bin copy instead.",
+                [("Cancel", self.view.close_sheet, False),
+                 ("Start & delete permanently",
+                  lambda: self._start_plan(plan, confirmed=True), True)],
+            )
             return
         try:
             specs = self._authorize(specs)
         except ValueError as error:
             self.view.notify("Check the password", str(error))
             return
-        settings = self._ui_settings()
         fmt = FORMAT_SHORT.get(str(settings.get("archive_format", "zip")), "ZIP")
         title = f"{len(specs)} archive{'s' if len(specs) != 1 else ''} · {fmt}"
         self.view.start_job(title, "archives", specs)

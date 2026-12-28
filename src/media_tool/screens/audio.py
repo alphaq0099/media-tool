@@ -608,7 +608,7 @@ class AudioScreen(QWidget):
             if self._format() == "mp3" and self._rate_mode() == "quality":
                 self.encoding_group.set_summary(
                     f"{extension} · {self.quality.select.currentText()}")
-            elif self._format() == "mp3":
+            elif self._format() in LOSSY:
                 self.encoding_group.set_summary(
                     f"{extension} · {self.bitrate.select.currentText()}")
             else:

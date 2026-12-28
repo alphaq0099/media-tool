@@ -171,25 +171,34 @@ class WindowsWatcher(_BaseWatcher):
             raise WatcherError(
                 f"Windows cannot watch {self.folder} (error {error}). "
                 "Check that the folder exists and can be read.")
+        self._handle_lock = threading.Lock()
         self._kernel = kernel
         self._handle = handle
         self._buffer = ctypes.create_string_buffer(64 * 1024)
 
     def _wake(self) -> None:
-        if self._handle is None or self._kernel is None:
+        lock = getattr(self, "_handle_lock", None)
+        if lock is None:
             return
-        try:
-            self._kernel.CancelIoEx(self._handle, None)
-        except Exception:
-            pass
-
-    def _close(self) -> None:
-        if self._handle is not None and self._kernel is not None:
+        with lock:
+            if self._handle is None or self._kernel is None:
+                return
             try:
-                self._kernel.CloseHandle(self._handle)
+                self._kernel.CancelIoEx(self._handle, None)
             except Exception:
                 pass
-            self._handle = None
+
+    def _close(self) -> None:
+        lock = getattr(self, "_handle_lock", None)
+        if lock is None:
+            return
+        with lock:
+            if self._handle is not None and self._kernel is not None:
+                try:
+                    self._kernel.CloseHandle(self._handle)
+                except Exception:
+                    pass
+                self._handle = None
 
     def _run(self) -> None:
         from ctypes import wintypes
@@ -297,7 +306,11 @@ class LinuxWatcher(_BaseWatcher):
             raise WatcherError(
                 f"Linux cannot watch {self.folder} (error {error}). "
                 "Check that the folder exists and can be read.")
-        stop_r, stop_w = os.pipe()
+        try:
+            stop_r, stop_w = os.pipe()
+        except OSError:
+            os.close(fd)
+            raise
         os.set_blocking(stop_r, False)
         self._fd = fd
         self._stop_r = stop_r

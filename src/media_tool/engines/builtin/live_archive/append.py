@@ -187,7 +187,8 @@ def _listing(path: Path, password: str | None,
     from ....seven_archive import seven_run
 
     output = seven_run(["l", "-slt", "-ba", "-sccUTF-8", *_switches(password),
-                        "--", str(path)], password, cancelled)
+                        "--", str(path)], password, cancelled,
+                       max_bytes=MAX_LIST_BYTES)
     if len(output) > MAX_LIST_BYTES:
         raise ValueError("The archive listing is too large to verify.")
     rows: list[dict[str, str]] = []
@@ -236,7 +237,7 @@ def _append_seven(sources: Sequence[Path], settings: Mapping[str, Any],
     if existing:
         shutil.copyfile(target, temp)
         before = _files(_listing(target, password, cancelled))
-    used = set(before)
+    used = {name.casefold() for name in before}
     stage = Path(tempfile.mkdtemp(prefix=".live-append-", dir=target.parent))
     planned: list[tuple[str, int, str]] = []
     total = sum(_regular(source).st_size for source in sources)
@@ -267,12 +268,16 @@ def _append_seven(sources: Sequence[Path], settings: Mapping[str, Any],
             args.append("-p")
             args.extend(["-mhe=" + ("on" if encrypt_names else "off")]
                         if fmt == "7z" else ["-mem=AES256"])
-        seven_run([*args, "--", str(temp), *[name for name, _, _ in planned]],
+        seven_run([*args, "--", str(temp),
+                   *[f"./{name}" for name, _, _ in planned]],
                   password, cancelled, cwd=stage)
     finally:
         shutil.rmtree(stage, ignore_errors=True)
 
     current = _files(_listing(temp, password, cancelled))
+    expected_names = set(before) | {name for name, _, _ in planned}
+    if set(current) != expected_names:
+        raise ValueError("Archive entries do not match the planned set after appending.")
     for name, (size, crc) in before.items():
         if current.get(name) != (size, crc):
             raise ValueError("Existing archive entries changed while appending.")
@@ -317,7 +322,17 @@ def append_archive(sources: Sequence[Path], settings: Mapping[str, Any],
     destination = Path(str(settings.get("destination") or ""))
     if not destination.is_dir():
         raise ValueError(f"The destination folder is missing: {destination}")
+    if (not name or "/" in name or "\\" in name or name in (".", "..")
+            or Path(name).is_absolute()):
+        raise ValueError(f"Invalid archive name: {name}")
+    from ....planning import validate_name
+
+    name_error = validate_name(name)
+    if name_error:
+        raise ValueError(f"Invalid archive name: {name_error}")
     target = destination / name
+    if target.resolve().parent != destination.resolve():
+        raise ValueError(f"Archive path escapes destination folder: {name}")
     if target.exists() and not target.is_file():
         raise ValueError(f"The archive name is already occupied: {target.name}")
     batch = tuple(Path(source) for source in sources)

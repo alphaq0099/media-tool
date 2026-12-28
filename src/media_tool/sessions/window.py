@@ -364,14 +364,16 @@ class SessionView(QObject):
             self.watcher.stop()
         self.lane.stop()
         for task in list(self._tasks):
-            task.cancel()
+            if hasattr(task, "cancel"):
+                task.cancel()
         for worker in list(self._scans):
             worker.requestInterruption()
         for task in list(self._tasks):
-            task.wait(3000)
+            if task.wait(3000):
+                task.deleteLater()
         for worker in list(self._scans):
-            worker.wait(3000)
-            worker.deleteLater()
+            if worker.wait(3000):
+                worker.deleteLater()
         self._scans.clear()
         self._tasks.clear()
 
@@ -465,7 +467,15 @@ class ActivityStrip(QFrame):
         self.filters = Segmented(
             theme, [text for text, _value in self.FILTERS], index=0,
             on_change=self._filter_changed)
-        body_column.addWidget(self.filters)
+        filter_scroll = QScrollArea()
+        filter_scroll.setWidgetResizable(False)
+        filter_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        filter_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        filter_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        filter_scroll.setFixedHeight(32)
+        filter_scroll.setWidget(self.filters)
+        self.filters.adjustSize()
+        body_column.addWidget(filter_scroll)
 
         self.scroll = QScrollArea()
         self.scroll.setObjectName("ActivityRows")
@@ -518,8 +528,8 @@ class ActivityStrip(QFrame):
         self.setMinimumHeight(self._expanded_height() if self._expanded else 0)
 
     def _expanded_height(self) -> int:
-        # header + filter row + the scrollable rows + the body margins
-        return SIZES["activity"] + 1 + 30 + self.scroll.height() + 10
+        # header + divider + filter row + spacing + scrollable rows + bottom margin
+        return SIZES["activity"] + 1 + 30 + 6 + self.scroll.height() + 10
 
     # -- data ----------------------------------------------------------
     def refresh(self, activity: Activity) -> None:
@@ -806,6 +816,7 @@ class TabPage(QWidget):
         self.pages.removeWidget(pane)
         pane.hide()
         pane.setParent(None)
+        pane.deleteLater()
 
     def show_session(self, session_id: str) -> bool:
         pane = self.session_pages.get(session_id)
@@ -1194,11 +1205,10 @@ class SessionWindow(QMainWindow):
         self.theme = theme
         self.setStyleSheet(build_qss(theme))
         self.titlebar.set_theme(theme)
-        self.rail.theme = theme
-        self.rail.update()
-        # The strip builds coloured labels and chips once; rebuilding it is
-        # cheaper than walking every child and is the only thing that cannot
-        # be re-tinted through the stylesheet.
+        self.rail.set_theme(theme)
+        # Preserve drawer expansion and active filter across theme rebuilds.
+        was_expanded = self.activity._expanded
+        prev_filter = self.activity._filter
         old = self.activity
         self.activity = ActivityStrip(theme)
         self.activity.sessionActivated.connect(self.shell.reveal)
@@ -1206,6 +1216,9 @@ class SessionWindow(QMainWindow):
         self.activity.clearRequested.connect(self.shell.clear_finished)
         self.root.replaceWidget(old, self.activity)
         old.deleteLater()
+        self.activity._filter = prev_filter
+        if was_expanded:
+            self.activity.set_expanded(True)
         for page in self.pages.values():
             page.retheme(theme)
         self.activity.refresh(self.shell.activity())
@@ -1216,6 +1229,16 @@ class SessionWindow(QMainWindow):
         self.sheet = SheetOverlay(self.centralWidget(), theme)
         self.palette = PaletteOverlay(self.centralWidget(), theme)
         self.refresh_tabs()
+        compact = self.width() < 940
+        inspector = max(250, min(312, int(self.width() * 0.28))) if compact else 312
+        for tab_id in self.tabs:
+            tab = self.shell.workspace.tab(tab_id)
+            if tab is None:
+                continue
+            for session_id in tab.sessions:
+                view = self.shell.views.get(session_id)
+                if view is not None and view.pane is not None:
+                    view.pane.apply_responsive(compact, inspector)
 
 
 def view_is_home(window: SessionWindow, tab_id: str) -> bool:
@@ -1457,8 +1480,8 @@ class SessionShell(QObject):
         self.windows.pop(window.window_key, None)
         return True
 
-    def _ask_close(self, busy: int) -> str | None:
-        box = QMessageBox(self.main)
+    def _ask_close(self, busy: int, parent: QWidget | None = None) -> str | None:
+        box = QMessageBox(parent or self.main)
         box.setWindowTitle("Work is still running")
         box.setIcon(QMessageBox.Icon.Question)
         box.setText(f"{busy} tab{'s' if busy != 1 else ''} still running.")
@@ -1680,7 +1703,10 @@ class SessionShell(QObject):
             if view is None:
                 continue
             view.stop()
+            if hasattr(view.lane, "close"):
+                view.lane.close()
             self.hub.unregister(session_id)
+            view.deleteLater()
             if keep:
                 self.workspace.keep(session_id)
         if keep:
@@ -1806,21 +1832,21 @@ class SessionShell(QObject):
         target = self._active_window(window)
         if target is None:
             return
+        if target.palette.isVisible():
+            target.palette.close_palette()
+            return
         actions = []
-        for tab_id in target.tabs:
-            tab = self.workspace.tab(tab_id)
-            if tab is None:
+        seen: set[str] = set()
+        for session_id, view in self.views.items():
+            if session_id in seen:
                 continue
-            for session_id in tab.sessions:
-                view = self.views.get(session_id)
-                if view is None:
-                    continue
-                actions.append((
-                    f"Switch to {view.state.label}",
-                    f"{self.engine_name(view.state.engine_id)} · "
-                    f"{len(view.state.inputs)} inputs",
-                    lambda sid=session_id: self.reveal(sid),
-                ))
+            seen.add(session_id)
+            actions.append((
+                f"Switch to {view.state.label}",
+                f"{self.engine_name(view.state.engine_id)} · "
+                f"{len(view.state.inputs)} inputs",
+                lambda sid=session_id: self.reveal(sid),
+            ))
         current_tab = target.current_tab()
         for engine_id in self.engine_order():
             actions.append((

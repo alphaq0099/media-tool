@@ -163,6 +163,9 @@ def validate_specs(record: Any, settings: Mapping[str, Any]) -> list[Issue]:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 issues.append(Issue(f"'{name}' must be a number.", Severity.ERROR))
                 continue
+            if not math.isfinite(value):
+                issues.append(Issue(f"'{name}' must be a finite number.", Severity.ERROR))
+                continue
             minimum = getattr(spec, "minimum", None)
             maximum = getattr(spec, "maximum", None)
             if minimum is not None and value < minimum:

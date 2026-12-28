@@ -383,7 +383,8 @@ class SchemaScreen(QWidget):
                 on_remove=lambda _checked=False, value=raw: self.remove(value),
             ))
         self.table.set_rows(rows)
-        self.files_chip.set_values(f"{len(paths)} files", readable_size(total))
+        self.files_chip.set_values(
+            f"{len(paths)} file{'s' if len(paths) != 1 else ''}", readable_size(total))
         self.count_chip.set_values(num=str(len(paths)))
         self.ready_label.setText(str(ready))
         self._update_summary()

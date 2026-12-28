@@ -15,7 +15,7 @@
     "document_task": {"type": "choice", "options": ["merge", "split", "extract", "reorder", "remove", "rotate", "images_pdf", "render", "text", "optimize", "metadata", "protect", "ocr", "office"], "default": "merge"},
     "collision": {"type": "choice", "options": ["unique", "skip"], "default": "unique"},
     "document_pages": {"type": "text", "default": ""},
-    "document_split_mode": {"type": "choice", "options": ["pages", "ranges", "size"], "default": "pages"},
+    "document_split_mode": {"type": "choice", "options": ["pages", "ranges"], "default": "pages"},
     "document_ranges": {"type": "text", "default": ""},
     "document_rotation": {"type": "number", "default": 90, "min": 90, "max": 270},
     "document_dpi": {"type": "number", "default": 150, "min": 36, "max": 600},

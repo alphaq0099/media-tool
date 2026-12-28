@@ -398,7 +398,8 @@ class TitleBar(QFrame):
         brand_row = QHBoxLayout(brand)
         brand_row.setContentsMargins(0, 0, 6, 0)
         brand_row.setSpacing(8)
-        brand_row.addWidget(Mark(theme))
+        self.mark = Mark(theme)
+        brand_row.addWidget(self.mark)
         brand_row.addWidget(label("Media Tool", size=13, weight=650, name="BrandName", color=theme.text))
         row.addWidget(brand)
 
@@ -429,11 +430,13 @@ class TitleBar(QFrame):
     def set_theme(self, theme: Theme) -> None:
         """Re-tint the icons in place; the frame itself follows the stylesheet."""
         self.theme = theme
-        self.search_button.setIcon(icons.icon("search", theme.text_2, 16))
-        self.detach_button.setIcon(icons.icon("detach", theme.text_2, 16))
+        self.mark.theme = theme
+        self.mark.update()
+        self.search_button.setIcon(icons.icon("search", theme.text_2, 16, active=theme.text))
+        self.detach_button.setIcon(icons.icon("detach", theme.text_2, 16, active=theme.text))
         self.theme_button.setIcon(icons.icon(
-            "sun" if theme.name == "dark" else "moon", theme.text_2, 16))
-        self.settings_button.setIcon(icons.icon("settings", theme.text_2, 16))
+            "sun" if theme.name == "dark" else "moon", theme.text_2, 16, active=theme.text))
+        self.settings_button.setIcon(icons.icon("settings", theme.text_2, 16, active=theme.text))
         self.tabs.theme = theme
         self.tabs.update()
 
@@ -473,6 +476,10 @@ class RailButton(QAbstractButton):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(qcolor(self.theme.surface_2))
             painter.drawRoundedRect(QRectF(0, 0, 34, 34), 9, 9)
+        if self.hasFocus():
+            painter.setPen(QPen(qcolor(self.theme.accent_line), 1.5))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(1, 1, 32, 32), 8, 8)
         colour = self.theme.accent if self._active else (
             self.theme.text if self._hover else self.theme.text_3
         )
@@ -529,6 +536,13 @@ class Rail(QFrame):
         settings = RailButton(theme, "settings", "Settings")
         settings.clicked.connect(self.settingsRequested)
         column.addWidget(settings, 0, Qt.AlignmentFlag.AlignHCenter)
+        self._fixed_buttons = (engines, settings)
+
+    def set_theme(self, theme: Theme) -> None:
+        self.theme = theme
+        for button in (*self._buttons, *self._fixed_buttons):
+            button.theme = theme
+            button.update()
 
     def _select(self, key: str) -> None:
         self.set_active(key)
@@ -764,7 +778,9 @@ class FileRow(QWidget):
             color=theme.text_2,
             align=Qt.AlignmentFlag.AlignCenter,
         )
-        badge.setFixedSize(22, 22)
+        badge.setMinimumWidth(22)
+        badge.setFixedHeight(22)
+        badge.setContentsMargins(3, 0, 3, 0)
         identity.addWidget(badge)
         name_row = QHBoxLayout()
         name_row.setContentsMargins(0, 0, 0, 0)

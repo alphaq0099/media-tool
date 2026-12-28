@@ -137,7 +137,7 @@ class _Child:
             raise BridgeError(f"Cannot start '{record.id}': {error}") from error
 
         self._write_lock = threading.Lock()
-        self._inbox: queue.Queue[Any] = queue.Queue()
+        self._inbox: queue.Queue[Any] = queue.Queue(maxsize=1024)
         self._stderr: deque[str] = deque(maxlen=STDERR_LINES)
         self._closed = False
         try:
@@ -184,10 +184,24 @@ class _Child:
                 raise item
             return item
 
+    def _put_inbox(self, item: Any) -> None:
+        try:
+            self._inbox.put(item, timeout=0.5)
+        except queue.Full:
+            # Drop the oldest non-terminal message so a noisy child cannot wedge or OOM.
+            try:
+                self._inbox.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._inbox.put_nowait(item)
+            except queue.Full:
+                pass
+
     def _read_stdout(self) -> None:
         stream = self.process.stdout
         if stream is None:
-            self._inbox.put(_EOF)
+            self._put_inbox(_EOF)
             return
         try:
             for line in stream:
@@ -197,18 +211,18 @@ class _Child:
                 try:
                     message = json.loads(text)
                 except json.JSONDecodeError:
-                    self._inbox.put(BridgeError(
+                    self._put_inbox(BridgeError(
                         f"'{self.record.id}' wrote a line that is not JSON: {text[:120]}"))
                     continue
                 if not isinstance(message, dict):
-                    self._inbox.put(BridgeError(
+                    self._put_inbox(BridgeError(
                         f"'{self.record.id}' sent a message that is not an object."))
                     continue
-                self._inbox.put(message)
+                self._put_inbox(message)
         except (OSError, ValueError):
             pass
         finally:
-            self._inbox.put(_EOF)
+            self._put_inbox(_EOF)
 
     def _read_stderr(self) -> None:
         stream = self.process.stderr
@@ -224,10 +238,15 @@ class _Child:
     def stop(self) -> None:
         if self._closed:
             return
-        try:
-            self.send({"type": "stop"})
-        except BridgeError:
-            pass
+        def _send_stop() -> None:
+            try:
+                self.send({"type": "stop"})
+            except BridgeError:
+                pass
+        if self.process.poll() is None:
+            sender = threading.Thread(target=_send_stop, daemon=True)
+            sender.start()
+            sender.join(timeout=0.5)
         try:
             self.process.wait(timeout=STOP_GRACE)
         except subprocess.TimeoutExpired:
@@ -582,8 +601,9 @@ class ScriptWatcher:
                 raise
         reader = threading.Thread(
             target=self._read, args=(child, ctx), name=f"watch-{self.id}", daemon=True)
-        self._reader = reader
-        reader.start()
+        with self._lock:
+            self._reader = reader
+            reader.start()
         try:
             ctx.set_state("watching")
         except Exception:
@@ -608,6 +628,13 @@ class ScriptWatcher:
         except EngineCancelled:
             pass
         finally:
+            with self._lock:
+                still_active = self._child is child
+                if still_active:
+                    self._child = None
+                    self._reader = None
+            if still_active:
+                child.stop()
             try:
                 ctx.set_state("stopped")
             except Exception:

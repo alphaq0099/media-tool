@@ -50,10 +50,13 @@ def forget_password(token):
 PASSWORD_PROMPTS = 4
 
 
-def seven_run(arguments, password, cancelled, consume=None, cwd=None):
+def seven_run(arguments, password, cancelled, consume=None, cwd=None,
+              max_bytes=32 * 1024**2):
     tool = resolve_tool("7z")
     if not tool:
         raise ValueError("7-Zip was not found. Install 7-Zip and retry.")
+    if password is not None and any(ord(c) < 32 or ord(c) == 127 for c in password):
+        raise ValueError("Enter a password of 1–1024 characters without control characters.")
     checkpoint(cancelled)
     # Bare -p means an empty password during reads; omit it to request a prompt.
     args = [arg for arg in arguments if not (
@@ -67,7 +70,7 @@ def seven_run(arguments, password, cancelled, consume=None, cwd=None):
     # No console is involved: the password reaches 7-Zip through stdin, so no
     # window can flash and the foreground window is never touched.
     process = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     tree = None
     if password is not None and os.name == "nt":
         try:
@@ -79,6 +82,7 @@ def seven_run(arguments, password, cancelled, consume=None, cwd=None):
             tree = None
     chunks = queue.Queue(maxsize=8)
     stop = threading.Event()
+    err_buf = bytearray()
     def read():
         try:
             while not stop.is_set():
@@ -93,8 +97,23 @@ def seven_run(arguments, password, cancelled, consume=None, cwd=None):
                     break
         except OSError:
             pass
+    def read_err():
+        err = getattr(process, "stderr", None)
+        if err is None:
+            return
+        try:
+            while not stop.is_set():
+                chunk = err.read(4096)
+                if not chunk:
+                    break
+                if len(err_buf) < 4096:
+                    err_buf.extend(chunk[:4096 - len(err_buf)])
+        except OSError:
+            pass
     reader = threading.Thread(target=read, daemon=True)
+    err_reader = threading.Thread(target=read_err, daemon=True)
     reader.start()
+    err_reader.start()
     collected = bytearray()
     try:
         try:
@@ -124,24 +143,38 @@ def seven_run(arguments, password, cancelled, consume=None, cwd=None):
                 consume(data)
             else:
                 collected.extend(data)
-                if len(collected) > 32 * 1024**2:
+                if len(collected) > max_bytes:
                     raise ValueError("7-Zip listing exceeds the supported preview limit.")
         while process.poll() is None:
             checkpoint(cancelled)
             stop.wait(0.05)
         if process.returncode:
-            # Never persist tool output: prompts and diagnostic text can contain secrets.
+            err_reader.join(timeout=0.5)
+            # Never persist tool output: map fixed safe messages only.
+            diag = err_buf.decode("utf-8", errors="ignore").lower()
+            if "wrong password" in diag or "can not open encrypted archive" in diag:
+                raise ValueError("Wrong password for this encrypted archive.")
+            if "no space left" in diag or "not enough space" in diag or "disk full" in diag:
+                raise ValueError("Not enough free space to write the archive.")
             raise ValueError("7-Zip failed. Check the password, free space and source access; archive not saved.")
         return bytes(collected)
     finally:
         stop.set()
         if process.poll() is None:
             process.kill()
-        process.wait()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
         if tree:
             tree.close()
         reader.join(timeout=2)
-        process.stdout.close()
+        err_reader.join(timeout=1)
+        if not reader.is_alive():
+            process.stdout.close()
+        err_stream = getattr(process, "stderr", None)
+        if not err_reader.is_alive() and err_stream is not None:
+            err_stream.close()
         if not process.stdin.closed:
             process.stdin.close()
 

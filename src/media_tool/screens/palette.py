@@ -125,6 +125,10 @@ class PaletteOverlay(QWidget):
                 self.list.setFocus(Qt.FocusReason.OtherFocusReason)
                 self.list.setCurrentRow(0)
                 return True
+            if event.key() == Qt.Key.Key_Up and self.list.count():
+                self.list.setFocus(Qt.FocusReason.OtherFocusReason)
+                self.list.setCurrentRow(self.list.count() - 1)
+                return True
         return super().eventFilter(watched, event)
 
     def resizeEvent(self, event) -> None:  # noqa: N802

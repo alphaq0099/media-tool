@@ -1014,7 +1014,7 @@ class VideoScreen(QWidget):
 
     def _plan_matches(self) -> bool:
         return getattr(self, "_plan_key", None) == (self._plan_paths(), tuple(sorted(
-            without_ui_keys(self.settings).items())))
+            without_ui_keys(self._engine_settings()).items())))
 
     def _plan_now(self) -> None:
         if self._plan_task is not None and self._plan_task.isRunning():
@@ -1052,7 +1052,7 @@ class VideoScreen(QWidget):
     def _planned(self, plan) -> None:
         self._plan = plan
         self._plan_key = (self._plan_paths(), tuple(sorted(
-            without_ui_keys(self.settings).items())))
+            without_ui_keys(self._engine_settings()).items())))
         for item in plan.items:
             data = item.data if isinstance(item.data, dict) else {}
             spec = data.get("spec")
@@ -1074,12 +1074,29 @@ class VideoScreen(QWidget):
                 specs.append(dict(spec))
         return specs
 
-    def _start_plan(self, plan) -> None:
+    def _start_plan(self, plan, *, confirmed: bool = False) -> None:
         specs = self._specs(plan)
         if not specs:
             self._show_plan(plan)
             return
         settings = self._ui_settings()
+        if (not confirmed
+                and not settings.get("keep_originals", True)
+                and settings.get("delete_permanently", False)):
+            self.view.show_sheet(
+                "Delete originals permanently?",
+                f"{len(specs)} source file{'s' if len(specs) != 1 else ''} will bypass the Recycle Bin",
+                label(
+                    "Verified original videos will be deleted permanently after processing. "
+                    "This cannot be undone.",
+                    size=12, color=self.theme.text_2, wrap=True,
+                ),
+                "Turn off Delete permanently to keep a Recycle Bin copy instead.",
+                [("Cancel", self.view.close_sheet, False),
+                 ("Start & delete permanently",
+                  lambda: self._start_plan(plan, confirmed=True), True)],
+            )
+            return
         extension = str(settings.get("extension", "mp4")).upper()
         remux = str(settings.get("video_action", "convert")) == "remux"
         action = "remux" if remux else "encode"

@@ -138,12 +138,38 @@ QPushButton#SegmentButton[on="true"]:hover {
     background: %(accent_hover)s;
     color: %(accent_ink)s;
 }
+QPushButton#SegmentButton:disabled {
+    color: %(text_3)s;
+}
+QPushButton#SegmentButton:focus {
+    border: 1px solid %(accent_line)s;
+}
 QPushButton#SegmentButton[on="true"]:disabled {
     background: %(surface)s;
     color: %(text_3)s;
 }
 
 /* ---------- buttons ---------- */
+QPushButton#Primary {
+    background: %(accent)s;
+    border: 1px solid %(accent)s;
+    border-radius: 8px;
+    color: %(accent_ink)s;
+    padding: 0 13px;
+    font-weight: 600;
+}
+QPushButton#Primary:hover {
+    background: %(accent_hover)s;
+    border-color: %(accent_hover)s;
+}
+QPushButton#Primary:focus {
+    border: 1px solid %(text)s;
+}
+QPushButton#Primary:disabled {
+    background: %(surface_3)s;
+    border-color: %(border)s;
+    color: %(text_3)s;
+}
 QPushButton#Secondary {
     background: %(surface_2)s;
     border: 1px solid %(border)s;
@@ -155,6 +181,13 @@ QPushButton#Secondary {
 QPushButton#Secondary:hover {
     background: %(surface_3)s;
     border-color: %(border_2)s;
+}
+QPushButton#Secondary:focus,
+QPushButton#Ghost:focus,
+QPushButton#GhostSmall:focus,
+QPushButton#Danger:focus,
+QPushButton#DangerSmall:focus {
+    border: 1px solid %(accent_line)s;
 }
 QPushButton#Secondary:pressed {
     background: %(surface_3)s;
@@ -746,6 +779,14 @@ QScrollBar::handle:horizontal {
 }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
     width: 0;
+}
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
+    background: transparent;
+}
+QFrame#EngineCard {
+    background: %(surface_2)s;
+    border: 1px solid %(border)s;
+    border-radius: 10px;
 }
 """
 

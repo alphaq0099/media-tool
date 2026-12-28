@@ -283,7 +283,7 @@ class Button(QPushButton):
         small: bool = False,
     ):
         super().__init__(text)
-        names = {"secondary": "Secondary", "ghost": "Ghost", "primary": "Secondary",
+        names = {"secondary": "Secondary", "ghost": "Ghost", "primary": "Primary",
                  "danger": "Danger"}
         small_names = {"ghost": "GhostSmall", "danger": "DangerSmall"}
         self.setObjectName(small_names.get(variant, names[variant]) if small else names[variant])
@@ -340,18 +340,37 @@ class PrimaryRunButton(QAbstractButton):
         self._hover = False
         self.update()
 
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if self.isEnabled() and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.click()
+            return
+        super().keyPressEvent(event)
+
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        accent = qcolor(self.theme.accent)
-        if self._hover:
-            accent = accent.lighter(107)
+        enabled = self.isEnabled()
+        if not enabled:
+            bg = qcolor(self.theme.surface_3)
+            fg = self.theme.text_3
+        else:
+            bg = qcolor(self.theme.accent)
+            if self.isDown():
+                bg = bg.darker(108)
+            elif self._hover:
+                bg = bg.lighter(107)
+            fg = self.theme.accent_ink
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(accent)
+        painter.setBrush(bg)
         painter.drawRoundedRect(QRectF(0, 0, self.width(), self.height()), 8, 8)
+        if enabled and self.hasFocus():
+            focus_pen = QPen(qcolor(self.theme.text), 1.5)
+            painter.setPen(focus_pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(1, 1, self.width() - 2, self.height() - 2), 7, 7)
 
-        painter.drawPixmap(13, 9, icons.pixmap("play", self.theme.accent_ink, 14))
-        painter.setPen(qcolor(self.theme.accent_ink))
+        painter.drawPixmap(13, 9, icons.pixmap("play", fg, 14))
+        painter.setPen(qcolor(fg))
         painter.setFont(self.font())
         text_x = 13 + 14 + 7
         painter.drawText(
@@ -366,13 +385,14 @@ class PrimaryRunButton(QAbstractButton):
             self._key_width,
             16,
         )
-        ink = qcolor(self.theme.accent_ink)
+        ink = qcolor(fg)
         ink.setAlpha(38)
+        painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(ink)
         painter.drawRoundedRect(key_rect, 4, 4)
 
         # Return-key arrow, drawn so it never depends on an installed symbol font.
-        pen = QPen(qcolor(self.theme.accent_ink), 1.3)
+        pen = QPen(qcolor(fg), 1.3)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)
@@ -485,6 +505,10 @@ class Segmented(QFrame):
         return self._group.checkedId()
 
     def set_index(self, position: int) -> None:
+        if not 0 <= position < len(self._buttons):
+            return
+        if self._group.checkedId() == position:
+            return
         self._buttons[position].setChecked(True)
         self._clicked(position)
 
@@ -539,6 +563,8 @@ class Switch(QWidget):
             self.update()
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if not self.isEnabled():
+            return
         if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(
             event.position().toPoint()
         ):
@@ -546,6 +572,9 @@ class Switch(QWidget):
             self.toggled.emit(self._checked)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
+        if not self.isEnabled():
+            super().keyPressEvent(event)
+            return
         if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.setChecked(not self._checked, animate=True)
             self.toggled.emit(self._checked)
@@ -555,7 +584,10 @@ class Switch(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        enabled = self.isEnabled()
         track = QRectF(0.5, 0.5, 35, 19)
+        if not enabled:
+            painter.setOpacity(0.45)
         painter.setPen(qcolor(self.theme.accent_line if self._checked else self.theme.border_2))
         painter.setBrush(
             qcolor(self.theme.accent_soft if self._checked else self.theme.surface_3)
@@ -565,6 +597,10 @@ class Switch(QWidget):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(qcolor(self.theme.accent if self._checked else self.theme.text_3))
         painter.drawEllipse(QRectF(x, 3, 14, 14))
+        if enabled and self.hasFocus():
+            painter.setPen(QPen(qcolor(self.theme.accent), 1.5))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(0.75, 0.75, 34.5, 18.5), 9.25, 9.25)
         painter.end()
 
 
@@ -579,7 +615,8 @@ class SwitchRow(QWidget):
         on_change: Callable[[bool], None] | None = None,
     ):
         super().__init__()
-        self.setFixedHeight(48 if note else 34)
+        self.setMinimumHeight(48 if note else 34)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(10)

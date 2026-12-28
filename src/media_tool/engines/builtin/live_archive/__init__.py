@@ -8,6 +8,7 @@ the worker does not archive until ``resume`` is called.
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 from pathlib import Path
@@ -15,6 +16,7 @@ from typing import Any, Mapping, Sequence
 
 from ....core.contracts import EngineError, Issue, Severity
 from ....engines.schema import settings_with_defaults, validate_specs
+from ....planning import validate_name
 from .service import Journal, LiveArchiveService, supports_watching
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -102,12 +104,28 @@ class LiveArchiveEngine:
         if level not in (0, 1, 6, 9):
             issues.append(Issue("Choose a compression level: 0, 1, 6 or 9.", Severity.ERROR))
 
+        raw_name = str(values.get("archive_name") or "Inbox").strip() or "Inbox"
+        if ("/" in raw_name or "\\" in raw_name or raw_name in (".", "..")
+                or Path(raw_name).is_absolute()):
+            issues.append(Issue(
+                "Archive name must be a plain filename without folders.",
+                Severity.ERROR))
+        else:
+            name_error = validate_name(raw_name)
+            if name_error:
+                issues.append(Issue(f"Invalid archive name: {name_error}",
+                                    Severity.ERROR))
+
         try:
-            float(values.get("settle_seconds") or 2)
+            settle = float(values.get("settle_seconds") if values.get("settle_seconds") is not None else 2)
+            if not math.isfinite(settle) or settle < 0:
+                issues.append(Issue("The settle window must be a non-negative finite number.", Severity.ERROR))
         except (TypeError, ValueError):
             issues.append(Issue("The settle window must be a number.", Severity.ERROR))
         try:
-            float(values.get("limit_mb") or 0)
+            limit_mb = float(values.get("limit_mb") if values.get("limit_mb") is not None else 0)
+            if not math.isfinite(limit_mb) or limit_mb < 0:
+                issues.append(Issue("The size limit must be a non-negative finite number.", Severity.ERROR))
         except (TypeError, ValueError):
             issues.append(Issue("The size limit must be a number.", Severity.ERROR))
 

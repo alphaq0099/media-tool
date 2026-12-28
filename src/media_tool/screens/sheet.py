@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Callable, Sequence
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -36,6 +36,10 @@ class SheetOverlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
         self.hide()
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        self._escape.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._escape.setEnabled(False)
+        self._escape.activated.connect(self.close_sheet)
 
         self.card = QFrame(self)
         self.card.setObjectName("SheetCard")
@@ -101,7 +105,7 @@ class SheetOverlay(QWidget):
         self._actions = []
         for text, callback, primary in actions:
             if primary:
-                button = PrimaryRunButton(self.theme, text)
+                button = Button(self.theme, text, variant="primary")
             else:
                 button = Button(self.theme, text, variant="ghost")
             button.clicked.connect(callback)
@@ -113,6 +117,7 @@ class SheetOverlay(QWidget):
         self._place()
         self.show()
         self.raise_()
+        self._escape.setEnabled(True)
         self.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _replace(self, layout, widget: QWidget) -> None:
@@ -126,7 +131,13 @@ class SheetOverlay(QWidget):
         layout.addWidget(widget)
 
     def close_sheet(self) -> None:
+        self._escape.setEnabled(False)
         self.hide()
+        for widget in self._actions:
+            widget.hide()
+            widget.setParent(None)
+            widget.deleteLater()
+        self._actions = []
         while self._body_layout.count():
             item = self._body_layout.takeAt(0)
             old = item.widget()

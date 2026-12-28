@@ -32,10 +32,18 @@ class DocumentsEngine(BuiltinBatchEngine):
             messages.append("Margins must be 0–50 mm.")
         if request.document_metadata_mode not in ("keep", "edit", "remove"):
             messages.append("Choose a supported metadata policy.")
+        if request.document_split_mode not in ("pages", "ranges"):
+            messages.append("Choose Pages or Ranges for PDF splitting.")
         if request.document_protection not in ("keep", "set", "remove"):
             messages.append("Choose a supported password policy.")
-        if request.document_protection == "set" and not resolve(request.document_output_secret):
-            messages.append("Enter a nonempty output PDF password.")
+        if request.document_protection == "set":
+            try:
+                secret = resolve(request.document_output_secret)
+            except ValueError as exc:
+                messages.append(str(exc))
+            else:
+                if not secret:
+                    messages.append("Enter a nonempty output PDF password.")
         if not 36 <= request.document_image_dpi <= 300:
             messages.append("Image downsampling DPI must be between 36 and 300.")
         if request.document_compression not in ("lossless", "jpeg"):

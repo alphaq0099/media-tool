@@ -70,7 +70,8 @@ class ServiceContext:
             message=str(row.get("message", ""))))
 
     def set_state(self, state: str) -> None:
-        self._lane._state = str(state)
+        with self._lane._lock:
+            self._lane._state = str(state)
         self._lane._post(ServiceEvent(
             "state", self._lane.session_id, state=str(state)))
 
@@ -98,6 +99,7 @@ class WatcherLane:
         self._lock = threading.Lock()
         self._stopping = threading.Event()
         self._engine: Any = None
+        self._starting = False
         self._state = "stopped"
         self._stats: dict[str, int] = {}
         self._last_live: dict[str, Any] = {}
@@ -106,20 +108,25 @@ class WatcherLane:
 
     # -- lifecycle -------------------------------------------------------
     def start(self, settings: Mapping[str, Any]) -> None:
-        if self._engine is not None:
-            raise RuntimeError("This watcher is already running.")
+        with self._lock:
+            if self._engine is not None or self._starting:
+                raise RuntimeError("This watcher is already running.")
+            self._starting = True
         engine = self._engine_factory()
         ctx = ServiceContext(self)
         self._stopping.clear()
         try:
             engine.start(settings, ctx)
         except Exception as error:
-            self._last_error = str(error) or type(error).__name__
-            self._state = "error"
+            with self._lock:
+                self._starting = False
+                self._last_error = str(error) or type(error).__name__
+                self._state = "error"
             self._post(ServiceEvent(
                 "error", self.session_id, state="error", message=self._last_error))
             raise
         with self._lock:
+            self._starting = False
             self._engine = engine
             self._state = "watching"
             self._stats = {}
@@ -131,7 +138,8 @@ class WatcherLane:
             stats=self._merged_stats()))
 
     def pause(self) -> None:
-        engine = self._engine
+        with self._lock:
+            engine = self._engine
         if engine is None:
             raise RuntimeError("Start Live Archive before pausing it.")
         engine.pause(ServiceContext(self))
@@ -141,7 +149,8 @@ class WatcherLane:
             "state", self.session_id, state="paused", stats=self._merged_stats()))
 
     def resume(self) -> None:
-        engine = self._engine
+        with self._lock:
+            engine = self._engine
         if engine is None:
             raise RuntimeError("Start Live Archive before resuming it.")
         engine.resume(ServiceContext(self))
@@ -151,9 +160,10 @@ class WatcherLane:
             "state", self.session_id, state="watching", stats=self._merged_stats()))
 
     def stop(self) -> None:
-        engine = self._engine
         with self._lock:
+            engine = self._engine
             self._engine = None
+            self._starting = False
             self._state = "stopped"
         self._stopping.set()
         if engine is not None:

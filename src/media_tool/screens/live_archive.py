@@ -10,6 +10,7 @@ only inputs; a watcher has no file table because it archives whatever arrives.
 """
 from __future__ import annotations
 
+import html
 import os
 import shutil
 from pathlib import Path
@@ -564,11 +565,6 @@ class LiveArchiveScreen(QWidget):
                                     small=True)
         browse_destination.clicked.connect(self.browse_destination)
         output.add(browse_destination)
-        keep_originals = SwitchRow(
-            self.theme, "Delete original",
-            note="Set under After archiving", checked=False)
-        set_available(keep_originals, False, "Set under After archiving")
-        output.add(keep_originals)
         unique = SwitchRow(
             self.theme, "Unique name on conflict",
             note="Watcher appends instead", checked=True)
@@ -911,6 +907,8 @@ class LiveArchiveScreen(QWidget):
             elif item.is_file():
                 sources.append(item)
         if not sources:
+            self.view.notify("No files found",
+                             "The dropped selection did not contain any ordinary files.")
             return
         # Start before copying. The watcher treats files that already exist as
         # history, so a stopped watcher would otherwise ignore the very files
@@ -999,10 +997,31 @@ class LiveArchiveScreen(QWidget):
             self.view.notify("Nothing to test",
                              "An archive appears here after the first batch is committed.")
             return
+        name = str(archives[-1].get("name") or "")
+        destination = str(self.settings.get("destination") or "").strip()
+        target = Path(destination) / name if destination and name else None
+        if target is None or not target.is_file():
+            self.view.notify(
+                "Archive missing",
+                f"{name or 'The latest archive'} is no longer at the destination folder.")
+            return
+        if target.suffix.lower() in (".zip", ".cbz") and not self.settings.get("archive_encrypt"):
+            import zipfile
+            try:
+                with zipfile.ZipFile(target, "r") as handle:
+                    bad = handle.testzip()
+            except Exception as error:
+                self.view.notify("Archive check failed", f"{name} could not be read: {error}")
+                return
+            if bad:
+                self.view.notify("Archive damaged", f"{name} failed CRC check at {bad!r}.")
+                return
+            self.view.notify("Archive verified", f"{name} passed a full CRC check on disk.")
+            return
         self.view.notify(
-            "Archive verified",
-            f"{archives[-1].get('name', 'Archive')} was written and verified; "
-            "every source hash matched before it was committed.")
+            "Last verification",
+            f"{name} exists on disk ({readable_size(target.stat().st_size)}) and passed "
+            "verification when it was last committed.")
 
     def clear_feed(self) -> None:
         self.view.watcher_clear_journal()
@@ -1017,7 +1036,9 @@ class LiveArchiveScreen(QWidget):
             return
         self.start()
 
-    def start(self) -> None:
+    def start(self, *, confirmed: bool = False) -> None:
+        if hasattr(self, "password_field") and self.password_field.edit.text():
+            self._store_password()
         self._keep_destination_out_of_watch()
         if not self.settings.get("watch_folder") or not self.settings.get("destination"):
             self.view.notify("Choose two folders",
@@ -1026,6 +1047,23 @@ class LiveArchiveScreen(QWidget):
         problem = self._password_problem()
         if problem:
             self.view.notify("Password needed", problem)
+            return
+        if (not confirmed
+                and not self.settings.get("keep_originals", True)
+                and self.settings.get("delete_permanently", False)):
+            self.view.show_sheet(
+                "Delete originals permanently?",
+                "Skips the Recycle Bin",
+                label(
+                    "Live Archive will permanently delete each source file after it is "
+                    "archived and verified. This cannot be undone.",
+                    size=12, color=self.theme.text_2, wrap=True,
+                ),
+                "Turn off Delete permanently to move verified originals to the Recycle Bin instead.",
+                [("Cancel", self.view.close_sheet, False),
+                 ("Start & delete permanently",
+                  lambda: (self.view.close_sheet(), self.start(confirmed=True)), True)],
+            )
             return
         state = str((self.view.watcher_snapshot() or {}).get("state") or "stopped")
         if state not in ("stopped", ""):
@@ -1316,33 +1354,36 @@ class LiveArchiveScreen(QWidget):
         text.setMinimumWidth(0)
         text.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         muted = f'<span style="color:{self.theme.text_3}">'
+        safe_name = html.escape(name)
+        safe_action = html.escape(action)
+        safe_msg = html.escape(str(row.get("message") or ""))
         detail = ""
         if action == "archived":
             target = str(row.get("target") or "")
             if target:
-                detail = f" {muted}→ {Path(target).name}</span>"
+                detail = f" {muted}→ {html.escape(Path(target).name)}</span>"
             detail += f" {muted}· {readable_size(int(row.get('size') or 0))}</span>"
-            text.setText(f"<b>{name}</b> archived{detail}")
+            text.setText(f"<b>{safe_name}</b> archived{detail}")
         elif action == "settled":
-            text.setText(f"<b>{name}</b> settled {muted}· queued for the archive</span>")
+            text.setText(f"<b>{safe_name}</b> settled {muted}· queued for the archive</span>")
         elif action == "trashed":
-            text.setText(f"<b>{name}</b> trashed")
+            text.setText(f"<b>{safe_name}</b> trashed")
         elif action == "deleted":
-            text.setText(f"<b>{name}</b> deleted permanently")
+            text.setText(f"<b>{safe_name}</b> deleted permanently")
         elif action == "kept":
-            text.setText(f"<b>{name}</b> kept "
+            text.setText(f"<b>{safe_name}</b> kept "
                          f'<span style="color:{self.theme.warn}">'
-                         f"{row.get('message') or ''}</span>")
+                         f"{safe_msg}</span>")
         elif action == "rollover":
             target = str(row.get("target") or "")
-            text.setText(f"<b>{row.get('message') or 'Archive full'}</b> "
-                         f"{muted}· rolling to {Path(target).name}</span>")
+            text.setText(f"<b>{safe_msg or 'Archive full'}</b> "
+                         f"{muted}· rolling to {html.escape(Path(target).name)}</span>")
         elif action == "failed":
-            text.setText(f"<b>{name}</b> failed "
+            text.setText(f"<b>{safe_name}</b> failed "
                          f'<span style="color:{self.theme.danger}">'
-                         f"{row.get('message') or ''}</span>")
+                         f"{safe_msg}</span>")
         else:
-            text.setText(f"<b>{name}</b> {action}")
+            text.setText(f"<b>{safe_name}</b> {safe_action}")
         text.setWordWrap(False)
         line.addWidget(text, 1)
         return item
@@ -1373,10 +1414,14 @@ class LiveArchiveScreen(QWidget):
                                        color=self.theme.text_3))
             column.addWidget(line)
         column.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(page)
         self.view.show_sheet(
             "Activity log",
             f"{len(rows)} recorded decisions for this session",
-            page,
+            scroll,
             "The journal is kept for this session; a long run is trimmed to the last 500 rows.",
             [("Close", self.view.close_sheet, False)],
         )

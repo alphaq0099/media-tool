@@ -76,7 +76,12 @@ class EngineRecord:
         if self.runtime != "script":
             return None
         path = Path(self.entry)
-        return path if path.is_absolute() else self.root / path
+        resolved = (path if path.is_absolute() else self.root / path).resolve()
+        try:
+            resolved.relative_to(self.root.resolve())
+        except ValueError:
+            return None
+        return resolved
 
 
 @dataclass(frozen=True)
@@ -188,6 +193,14 @@ def parse_manifest(data: Any, manifest_path: Path) -> EngineRecord:
     entry = _string(data, "entry", path)
 
     root = path.parent
+    if runtime == "script":
+        candidate = Path(entry)
+        if candidate.is_absolute():
+            raise ManifestError("script 'entry' must be a relative path inside the engine folder", path)
+        try:
+            (root / candidate).resolve().relative_to(root.resolve())
+        except ValueError as exc:
+            raise ManifestError("script 'entry' must stay inside the engine folder", path) from exc
     status = STATUS_READY
     diagnostic = ""
     fingerprint = _fingerprint(runtime, entry, root)

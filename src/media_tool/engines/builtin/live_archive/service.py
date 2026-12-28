@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import threading
 import time
 from dataclasses import dataclass
@@ -113,6 +114,7 @@ class Journal:
                 del self._rows[:-self._keep]
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
+                self._rotate()
                 with self.path.open("a", encoding="utf-8") as stream:
                     stream.write(json.dumps(row, ensure_ascii=False) + "\n")
             except OSError:
@@ -225,6 +227,7 @@ class LiveArchiveService:
         self._worker: threading.Thread | None = None
         self._watcher = None
         self._handled: dict[str, tuple[int, int]] = {}
+        self._handled_id: dict[str, tuple[int, int, int, int]] = {}
         self._pending: list[Path] = []
         self._pending_bytes = 0
         self._archives: list[dict[str, Any]] = []
@@ -297,9 +300,12 @@ class LiveArchiveService:
         if worker is not None and worker is not threading.current_thread():
             worker.join(STOP_GRACE)
         self._queue.clear()
-        self.stats.pending = 0
-        self._pending_since = None
-        if self._state != "error":
+        with self._lock:
+            self.stats.pending = 0
+            self._pending_since = None
+            still_alive = worker is not None and worker.is_alive()
+            state = self._state
+        if not still_alive and state != "error":
             self._set_state("stopped")
         self._publish_stats()
 
@@ -351,6 +357,10 @@ class LiveArchiveService:
 
     def _on_remove(self, path: Path) -> None:
         self._queue.forget(path)
+        key = _key(path)
+        with self._lock:
+            self._handled.pop(key, None)
+            self._handled_id.pop(key, None)
         self._update_pending()
         with self._wake:
             self._wake.notify_all()
@@ -446,21 +456,26 @@ class LiveArchiveService:
         then rolls to the next name.
         """
         try:
-            info = source.stat()
+            info = source.lstat()
         except OSError:
             return
-        if not source.is_file():
+        if (not stat.S_ISREG(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & 0x400):
             return
         signature = (int(info.st_size), int(info.st_mtime_ns))
+        file_id = (int(info.st_dev), int(info.st_ino),
+                   int(info.st_size), int(info.st_mtime_ns))
         key = _key(source)
-        if self._handled.get(key) == signature:
-            return
-        self._handled[key] = signature
-        size = int(info.st_size)
-        if not self._pending:
-            self._pending_since = self._clock()
-        self._pending.append(source)
-        self._pending_bytes += size
+        with self._lock:
+            if self._handled.get(key) == signature:
+                return
+            self._handled[key] = signature
+            self._handled_id[key] = file_id
+            size = int(info.st_size)
+            if not self._pending:
+                self._pending_since = self._clock()
+            self._pending.append(source)
+            self._pending_bytes += size
         self._record("settled", source, size=size,
                      message="Settled; waiting to be archived.")
 
@@ -472,15 +487,16 @@ class LiveArchiveService:
         else:
             self._flush_lock.acquire()
         try:
-            if not self._pending:
+            with self._lock:
+                if not self._pending:
+                    self._pending_since = None
+                    return
+                batch = list(self._pending)
+                total = self._pending_bytes
+                self._pending.clear()
+                self._pending_bytes = 0
                 self._pending_since = None
-                return
-            batch = list(self._pending)
-            total = self._pending_bytes
-            self._pending.clear()
-            self._pending_bytes = 0
-            self._pending_since = None
-            name = self._active_archive_name()
+                name = self._active_archive_name()
             cancelled = (self._shutdown.is_set if allow_cancel
                          else (lambda: False))
             outcome = self._archiver(
@@ -489,38 +505,41 @@ class LiveArchiveService:
                     done, total_bytes, label),
                 name=name)
             if (not outcome.ok and allow_cancel and self._shutdown.is_set()):
-                # A stop interrupted the write. Keep the batch for the drain.
-                self._pending = batch + self._pending
-                self._pending_bytes += total
-                if self._pending:
-                    self._pending_since = self._clock()
+                # A stop interrupted the write. Keep the batch for the next run.
+                with self._lock:
+                    self._pending = batch + self._pending
+                    self._pending_bytes += total
+                    if self._pending:
+                        self._pending_since = self._clock()
                 return
             if outcome.ok:
                 target = outcome.target
                 written = int(outcome.bytes_written or 0)
-                entry = next((row for row in self._archives
-                              if row["name"] == name), None)
-                if entry is None:
-                    entry = {"name": name, "size": 0, "files": 0, "state": "active"}
-                    self._archives.append(entry)
-                entry["size"] = written
-                entry["files"] += len(batch)
-                entry["state"] = ("full"
-                                  if self.limit_bytes and written >= self.limit_bytes
-                                  else "active")
                 with self._lock:
+                    entry = next((row for row in self._archives
+                                  if row["name"] == name), None)
+                    if entry is None:
+                        entry = {"name": name, "size": 0, "files": 0, "state": "active"}
+                        self._archives.append(entry)
+                    entry["size"] = written
+                    entry["files"] += len(batch)
+                    entry["state"] = ("full"
+                                      if self.limit_bytes and written >= self.limit_bytes
+                                      else "active")
                     self.stats.archived += len(batch)
                     # The strip shows what the archives hold, not a running sum:
                     # appending rewrites one archive, it does not add a second.
                     self.stats.bytes = sum(row["size"] for row in self._archives)
                     self.stats.rolls = sum(1 for row in self._archives
                                            if row["state"] == "full")
-                if entry["state"] == "full":
+                    rolled = entry["state"] == "full"
+                if rolled:
                     self._record(
                         "rollover", batch[0], target=self._active_archive_name(),
                         message=f"{name} reached {self.limit_bytes / 1_000_000:g} MB")
                 for source in batch:
-                    size = int(self._handled.get(_key(source), (0, 0))[0])
+                    with self._lock:
+                        size = int(self._handled.get(_key(source), (0, 0))[0])
                     self._record("archived", source, target=target, size=size,
                                  message="Verified and appended.")
                     if not self.keep_originals:
@@ -528,17 +547,19 @@ class LiveArchiveService:
             else:
                 with self._lock:
                     self.stats.failed += len(batch)
+                    for source in batch:
+                        # A failure is not final: a later event may retry the file.
+                        self._handled.pop(_key(source), None)
+                        self._handled_id.pop(_key(source), None)
                 for source in batch:
-                    # A failure is not final: a later event may retry the file.
-                    self._handled.pop(_key(source), None)
                     self._record("failed", source, message=outcome.message)
             self._publish_stats()
         finally:
             self._flush_lock.release()
 
     def _drain(self) -> None:
-        """Finish a batch before the worker exits, ignoring the stop signal."""
-        if self._pending and self._state != "error":
+        """Finish a batch before the worker exits unless a shutdown cancelled it."""
+        if self._pending and self._state != "error" and not self._shutdown.is_set():
             self._flush(allow_cancel=False)
 
     def _active_archive_name(self) -> str:
@@ -575,6 +596,23 @@ class LiveArchiveService:
         permanent = self.delete_permanently
         if self._trash is None and not permanent:
             return
+        with self._lock:
+            expected_id = self._handled_id.get(_key(source))
+        if expected_id is not None:
+            try:
+                current = source.lstat()
+                current_id = (int(current.st_dev), int(current.st_ino),
+                              int(current.st_size), int(current.st_mtime_ns))
+                is_reg = (stat.S_ISREG(current.st_mode)
+                          and not (getattr(current, "st_file_attributes", 0) & 0x400))
+            except OSError as error:
+                self._record("kept", source,
+                             message=f"Archived; the original could not be re-checked: {error}")
+                return
+            if not is_reg or current_id != expected_id:
+                self._record("kept", source,
+                             message="Archived; the original changed before cleanup so it was kept.")
+                return
         try:
             if permanent:
                 from ....original_cleanup import remove_permanently

@@ -665,7 +665,10 @@ class DocumentsScreen(QWidget):
                 pages = "Task-specific"
             self.pages_group.set_summary(pages)
         if not self.metadata_group.header.property("unavailable"):
-            self.metadata_group.set_summary("Keep fields")
+            meta_mode = self._choice(self.metadata_mode, METADATA_MODES)
+            self.metadata_group.set_summary(
+                {"keep": "Keep fields", "edit": "Edit fields",
+                 "remove": "Remove fields"}.get(meta_mode, "Keep fields"))
         if not self.optimize_group.header.property("unavailable"):
             compression = self._choice(self.compression, COMPRESSIONS)
             self.optimize_group.set_summary(
@@ -708,6 +711,7 @@ class DocumentsScreen(QWidget):
 
     def _show_password(self, visible: bool) -> None:
         mode = QLineEdit.EchoMode.Normal if visible else QLineEdit.EchoMode.Password
+        self.input_password.edit.setEchoMode(mode)
         self.output_password.edit.setEchoMode(mode)
         self.confirm.edit.setEchoMode(mode)
         if not self._updating:

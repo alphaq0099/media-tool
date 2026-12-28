@@ -84,6 +84,9 @@ def run_process(arguments, cancelled=lambda: False, timeout=None, on_line=None, 
                     on_line(line.decode("utf-8", errors="replace").strip())
                 if len(pending) > 65536:
                     raise ValueError("Invalid oversized media progress line.")
+        if on_line is not None and pending:
+            on_line(pending.decode("utf-8", errors="replace").strip())
+            pending.clear()
         code = process.wait(timeout=5)
         checkpoint(cancelled)
         if code:
@@ -103,5 +106,7 @@ def run_process(arguments, cancelled=lambda: False, timeout=None, on_line=None, 
         stopping.set()
         for thread in threads:
             thread.join(timeout=1)
-        process.stdout.close()
-        process.stderr.close()
+        if not threads[0].is_alive() and process.stdout is not None:
+            process.stdout.close()
+        if not threads[1].is_alive() and process.stderr is not None:
+            process.stderr.close()
