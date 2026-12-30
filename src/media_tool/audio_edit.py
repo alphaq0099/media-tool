@@ -161,6 +161,26 @@ def reserve_output(parent, name, policy, reserved, cancelled):
     return str(path), "Planned"
 
 
+def parse_join_ranges(text):
+    if not text or not str(text).strip():
+        return {}
+    try:
+        raw = json.loads(str(text))
+    except (TypeError, ValueError) as error:
+        raise ValueError("Join trim ranges could not be read.") from error
+    if not isinstance(raw, dict):
+        raise ValueError("Join trim ranges must be a mapping.")
+    result = {}
+    for key, pair in raw.items():
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            raise ValueError("Each join trim range must have a start and end time.")
+        start, end = float(pair[0]), float(pair[1])
+        if not (math.isfinite(start) and math.isfinite(end)) or start < 0 or end <= start:
+            raise ValueError("Each join trim range must have 0 <= start < end.")
+        result[path_key(key)] = (start, end)
+    return result
+
+
 def plan_edits(records, request, cancelled=lambda: False):
     from .audio import plan_conversion
     if request.audio_action not in ("convert", "trim", "split", "join"):
@@ -186,17 +206,44 @@ def plan_edits(records, request, cancelled=lambda: False):
         settings = sources[0]["settings"]
         if any(s["settings"] != settings for s in sources):
             raise ValueError("Join inputs need a common sample rate and channel layout. Choose an explicit Sample rate and Mono/Stereo, or compatible inputs.")
+        join_ranges = parse_join_ranges(getattr(request, "audio_join_ranges", ""))
+        trimmed_any = False
         if request.audio_mode == "copy":
             signatures = [copy_signature(s, cancelled) for s in sources]
             if any(s != signatures[0] for s in signatures):
                 raise ValueError("Copy join needs matching containers, codec parameters and time bases. Choose Convert audio with a common preset.")
             for source in sources:
+                span = join_ranges.get(path_key(source["source"]))
                 source["copy_packets"] = packet_scan(source["source"], source["stream"], source["tools"], cancelled)
+                if span is not None:
+                    start, end = span
+                    full_end = source["copy_packets"]["end"]
+                    if start > 0.01 or end < full_end - 0.05:
+                        trimmed_any = True
+            if trimmed_any:
+                raise ValueError("Trimmed join requires Convert audio (re-encoding). Reset pins to full length or choose Convert audio.")
             duration = sum(s["copy_packets"]["duration"] for s in sources)
         else:
             for source in sources:
-                source["join_samples"] = decoded_samples(source, cancelled)
-                source["duration"] = source["join_samples"] / int(source["stream"]["sample_rate"])
+                full_samples = decoded_samples(source, cancelled)
+                rate = int(source["stream"]["sample_rate"])
+                full_duration = full_samples / rate
+                span = join_ranges.get(path_key(source["source"]))
+                if span is not None:
+                    start, end = span
+                    if start < 0 or end <= start or end > full_duration + 0.05:
+                        raise ValueError(
+                            f"Trim range for {Path(source['source']).name} must lie within its {full_duration:.3f} seconds and end after its start.")
+                    start_sample = max(0, min(full_samples - 1, round(start * rate)))
+                    end_sample = max(start_sample + 1, min(full_samples, round(end * rate)))
+                    if start_sample > 0 or end_sample < full_samples:
+                        trimmed_any = True
+                else:
+                    start_sample, end_sample = 0, full_samples
+                source["join_start_sample"] = start_sample
+                source["join_end_sample"] = end_sample
+                source["join_samples"] = end_sample - start_sample
+                source["duration"] = source["join_samples"] / rate
             duration = sum(s["duration"] for s in sources)
         edit = dict(action="join", **fades(request, duration))
         spec = dict(sources[0], sources=sources, duration=duration, edit=edit)
@@ -292,7 +339,7 @@ def edit_command(spec, temp):
     settings = spec["settings"]
     for index, source in enumerate(spec["sources"]):
         inputs += ["-threads", "2", "-protocol_whitelist", "file,pipe", "-i", source["source"]]
-        graph.append(f"[{index}:{source['stream']['index']}]atrim=end_sample={source['join_samples']},asetpts=N/SR/TB,aresample={settings['sample_rate']},aformat=sample_fmts=fltp:channel_layouts={settings['channel_layout']}[a{index}]")
+        graph.append(f"[{index}:{source['stream']['index']}]atrim=start_sample={source.get('join_start_sample', 0)}:end_sample={source.get('join_end_sample', source['join_samples'])},asetpts=N/SR/TB,aresample={settings['sample_rate']},aformat=sample_fmts=fltp:channel_layouts={settings['channel_layout']}[a{index}]")
         labels.append(f"[a{index}]")
     graph.append("".join(labels) + f"concat=n={len(labels)}:v=0:a=1" +
                  ("," + ",".join(fade_filters(edit, spec["duration"])) if edit["fade_in"] or edit["fade_out"] else "") + "[joined]")

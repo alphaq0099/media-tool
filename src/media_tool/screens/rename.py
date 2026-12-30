@@ -232,7 +232,9 @@ class RenameScreen(QWidget):
         self.location_label = label("", size=11.5, mono=True, name="MonoValue",
                                     color=self.theme.text_2)
         foot_row.addWidget(self.location_label)
+        foot.setVisible(False)
         column.addWidget(foot)
+        column.addSpacing(14)
         return canvas
 
     def _inspector(self) -> Inspector:
@@ -402,9 +404,13 @@ class RenameScreen(QWidget):
         clean = style == "clean"
         # Option A: every naming field stays mounted. Only the one the style
         # does not read is disabled, so the group below never jumps.
+        self.prefix.setVisible(not clean)
         set_available(self.prefix, not clean, "Clean separators keeps the stem")
+        self.start_at.setVisible(sequence)
         set_available(self.start_at, sequence, "Sequential names only")
+        self.padding.setVisible(sequence)
         set_available(self.padding, sequence, "Sequential names only")
+        self.separator.setVisible(clean)
         set_available(self.separator, clean, "Clean separators only")
 
         self.style_crumb.setText(STYLE_SHORT[STYLES.index(style)])
@@ -505,7 +511,7 @@ class RenameScreen(QWidget):
             ("→", "sep"),
             (detail, "normal"),
             ("·", "sep"),
-            ("in place", "normal"),
+            ("Output → In place", "normal"),
         )
 
     def _estimate(self) -> str:

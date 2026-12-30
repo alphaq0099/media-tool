@@ -304,12 +304,14 @@ QWidget#FileRow {
 }
 QWidget#FileRow[selected="true"] {
     background: %(accent_soft)s;
+    border-bottom: 1px solid %(border_2)s;
 }
 QWidget#FileRow:hover {
     background: %(surface_2)s;
 }
 QWidget#FileRow[selected="true"]:hover {
     background: %(accent_soft)s;
+    border-bottom: 1px solid %(border_2)s;
 }
 QFrame#CheckBox {
     background: %(surface)s;
@@ -327,7 +329,7 @@ QLabel#ExtBadge {
     font-weight: 700;
 }
 QLabel#Cell {
-    color: %(text_3)s;
+    color: %(text)s;
 }
 QLabel#FileNote {
     color: %(text_3)s;
@@ -443,12 +445,15 @@ QComboBox#Select::drop-down {
 QComboBox#Select QAbstractItemView {
     background: %(surface_2)s;
     border: 1px solid %(border_2)s;
+    border-radius: 8px;
+    padding: 4px;
     color: %(text)s;
     outline: none;
 }
 QComboBox#Select QAbstractItemView::item {
     min-height: 28px;
     padding: 0 10px;
+    border-radius: 6px;
 }
 QLabel#RangeValue {
     background: %(surface_2)s;
@@ -507,6 +512,7 @@ QFrame#ActivityStrip {
     border-top: 1px solid %(border)s;
 }
 QScrollArea#ActivityRows,
+QScrollArea#ActivityFilterScroll,
 QWidget#ActivityRowsBody {
     background: transparent;
     border: none;

@@ -1008,6 +1008,31 @@ there dead.
 
 ---
 
+### 9.7 UI polish & thumbnails (as built)
+
+- **Images List & Thumbnail Grid views.** The `INPUTS` header exposes working List and Grid
+  toggles (persisted per session via `_view_mode`). Grid view renders responsive rounded cards
+  (`136 × 92` previews, click-to-toggle selection, accent border, remove button, elided filename,
+  and size/dimensions). List view renders compact `26 × 26` rounded thumbnails in place of the
+  extension badge (falling back to the badge while loading or for non-images).
+- **Bounded 64 MiB LRU thumbnail cache.** Both views share one `OrderedDict` cache capped at
+  `64 MiB` of decoded RGBA bytes, decoded off the GUI thread by `_ThumbnailWorker` (EXIF
+  oriented via Pillow). `hideEvent` stops the worker immediately when a tab is hidden, and
+  `showEvent` resumes decoding any uncached visible entries.
+- **Rounded, pinned dropdown popups.** `Select.showPopup()` rounds the popup container without
+  cascading transparency onto the list view, and pins the menu directly below the field (`+4 px`,
+  flipping above if near the bottom of the screen) so it never shifts vertically per choice.
+- **Archive `Mode` option order parity.** Both Archives and Live Archive list
+  `One combined archive`, `One archive per input`, `Live archive (watch folder)` in the same
+  order (`index=2` selected on Live Archive).
+- **Cleaner inspector & confirmations.** `SwitchRow` keeps notes as hover tooltips rather than
+  inline multi-line text, inapplicable Images/Video resize controls hide cleanly, Video's
+  `Picture` group is titled `Resize`, `LIGHT` uses a warmer tinted off-white palette, detached
+  tabs explicitly show their page/pane, and `Delete permanently` shows a compact confirmation
+  sheet with a themed `"Don't ask again"` checkbox persisted via `QSettings`.
+
+---
+
 ## 10. Testing
 
 - Existing pytest suite must stay green at every milestone. Last full run: 1299 collected, 1290

@@ -155,6 +155,12 @@ class VideoScreen(QWidget):
         self._plan_task: PlanTask | None = None
         self._start_when_planned = False
         self._durations: dict[str, str] = {}
+        self._meta_cache: dict[str, dict[str, str]] = {}
+        self._meta_worker = None
+        self._row_index: dict[str, int] = {}
+        from .thumbnails import ThumbnailLoader
+        self._thumbs = ThumbnailLoader(self, view, "video", self._thumb_ready)
+        self.destroyed.connect(self._stop_meta_worker)
         self._updating = True
         self._build()
         self._updating = False
@@ -249,7 +255,14 @@ class VideoScreen(QWidget):
         list_head.setFixedHeight(30)
         column.addWidget(list_head)
 
-        self.table = FileTable(self.theme, ("File", "Size", "Duration"), ())
+        self.table = FileTable(
+            self.theme,
+            ("File", "Resolution", "Codec", "FPS", "Bitrate", "Streams",
+             "Folder", "Created", "Aspect", "Container", "Audio", "Size", "Duration"),
+            (),
+            col_widths=(104, 108, 66, 86, 76, 128, 96, 70, 82, 134, 76, 72),
+            default_hidden=("Folder", "Created", "Aspect", "Container", "Audio"),
+        )
         column.addWidget(self.table, 1)
 
         foot = QWidget()
@@ -272,7 +285,9 @@ class VideoScreen(QWidget):
         self.output_label = label("", size=11.5, mono=True, name="MonoValue",
                                   color=self.theme.text_2)
         foot_row.addWidget(self.output_label)
+        foot.setVisible(False)
         column.addWidget(foot)
+        column.addSpacing(14)
         return canvas
 
     def _inspector(self) -> Inspector:
@@ -354,7 +369,7 @@ class VideoScreen(QWidget):
         self.speed.select.currentIndexChanged.connect(self._changed)
         codec.add(self.speed)
 
-        picture = inspector.add_group("Picture")
+        picture = inspector.add_group("Resize")
         self.picture_group = picture
         resize = str(self.settings.get("resize_mode", "none"))
         self.resize_mode = SelectField(
@@ -713,6 +728,7 @@ class VideoScreen(QWidget):
         if self.codec_seg.current() not in allowed:
             self._set_codec_silently(allowed[0])
         set_available(self.codec_seg, not remux, "Remux copies the source codec")
+        self.codec_seg.setVisible(not remux)
 
         codec = self._codec()
         labels = quality_labels(codec)
@@ -734,22 +750,30 @@ class VideoScreen(QWidget):
             self.quality_slot.reveal(self.quality_range)
         else:
             self.quality_slot.reveal(self.quality_select)
+        self.quality_slot.setVisible(not remux)
+        self.quality_range.setVisible(not remux and not target and codec == "h264")
         set_available(
             self.quality_range,
             not remux and not target and codec == "h264",
             "H.264 renders CRF" if not remux and not target else
             ("Target size only" if target else "No re-encode"))
+        self.quality_select.setVisible(not remux and not target and codec != "h264")
         set_available(
             self.quality_select,
             not remux and not target and codec != "h264",
             f"{CODEC_NAMES[codec]} levels" if not remux and not target else
             ("Target size only" if target else "No re-encode"))
+        self.target_size.setVisible(target)
         set_available(
             self.target_size, target, "Target size only")
+        self.target_unit.setVisible(target)
         set_available(
             self.target_unit, target, "Target size only")
+        self.speed.setVisible(not remux)
         set_available(self.speed, not remux, "Remux does not re-encode")
+        self.mode_seg.setVisible(not remux)
         set_available(self.mode_seg, not remux, "Remux does not re-encode")
+        self.reuse.setVisible(not remux and target)
         set_available(self.reuse, not remux and target, "Target size only")
 
         self._sync_resize()
@@ -779,20 +803,28 @@ class VideoScreen(QWidget):
                                    len(RESIZE_MODES) - 1)]
         if remux or mode == "none":
             self.size_slot.reveal(None)
+            self.size_slot.setVisible(False)
         elif mode == "dimensions":
             self.size_slot.reveal(self.fit_row)
+            self.size_slot.setVisible(True)
         else:
             self.size_slot.reveal(self.scale)
+            self.size_slot.setVisible(True)
         set_available(self.resize_mode, not remux, "Remux keeps the source size")
+        self.fit_width.setVisible(not remux and mode == "dimensions")
         set_available(
             self.fit_width, not remux and mode == "dimensions", "Fit within only")
+        self.fit_height.setVisible(not remux and mode == "dimensions")
         set_available(
             self.fit_height, not remux and mode == "dimensions", "Fit within only")
+        self.scale.setVisible(not remux and mode == "percent")
         set_available(
             self.scale, not remux and mode == "percent", "Percent only")
+        self.no_upscale.setVisible(not remux and mode != "none")
         set_available(
             self.no_upscale, not remux and mode != "none",
             "Nothing is being resized" if not remux else "Remux keeps the source size")
+        self.aspect.setVisible(not remux and mode == "dimensions")
         set_available(
             self.aspect, not remux and mode == "dimensions", "Fit within only")
 
@@ -807,15 +839,21 @@ class VideoScreen(QWidget):
             self.track_slot.reveal(self.audio_tracks)
         else:
             self.track_slot.reveal(None)
+        self.track_slot.setVisible(audio in ("single", "custom"))
+        self.audio_track.setVisible(audio == "single")
         set_available(self.audio_track, audio == "single", "Single track only")
+        self.audio_tracks.setVisible(audio == "custom")
         set_available(self.audio_tracks, audio == "custom", "Choose tracks only")
         subtitle = SUBTITLE_MODES[_clamp(self.subtitle_mode.select.currentIndex(), 0,
                                          len(SUBTITLE_MODES) - 1)]
+        self.subtitle_tracks.setVisible(subtitle == "custom")
         set_available(
             self.subtitle_tracks, subtitle == "custom", "Choose tracks only")
 
     # -- rows ------------------------------------------------------------
     def _refresh(self) -> None:
+        from datetime import datetime
+
         paths = self._paths()
         self._shown = paths
         known = set(paths)
@@ -825,11 +863,15 @@ class VideoScreen(QWidget):
         total = 0
         for path in paths:
             item = Path(path)
+            folder = item.parent.name or str(item.parent)
             try:
-                size = item.stat().st_size
+                info = item.stat()
+                size = info.st_size
+                created = datetime.fromtimestamp(info.st_ctime).strftime("%Y-%m-%d")
                 exists = True
             except OSError:
                 size = 0
+                created = "—"
                 exists = False
             total += size
             supported = exists and self._supported(path)
@@ -838,17 +880,36 @@ class VideoScreen(QWidget):
             else:
                 issues += 1
             note = "" if supported else ("· missing" if not exists else "· unsupported here")
+            meta = self._meta_cache.get(str(Path(path)), {})
+            duration = meta.get("duration") or self._durations.get(str(Path(path)), "—")
             rows.append(dict(
                 name=item.name or path,
                 extension=(item.suffix.lstrip(".") or "file")[:5],
                 size=readable_size(size) if exists else "—",
-                detail=self._durations.get(str(Path(path)), "—"),
+                detail=duration,
                 selected=path in self._selected,
                 note=note,
                 on_remove=lambda _checked=False, value=path: self.remove(value),
                 on_toggle=lambda value, key=path: self.toggle(key, value),
+                thumbnail=self._thumbs.get(path),
+                extras=(
+                    meta.get("resolution", "—"),
+                    meta.get("codec", "—"),
+                    meta.get("fps", "—"),
+                    meta.get("bitrate", "—"),
+                    meta.get("streams", "—"),
+                    folder,
+                    created,
+                    meta.get("aspect", "—"),
+                    meta.get("container", "—"),
+                    meta.get("audio", "—"),
+                ),
             ))
+        self._row_index = {path: idx for idx, path in enumerate(paths)}
         self.table.set_rows(rows)
+        live = [p for p in paths if Path(p).is_file() and self._supported(p)]
+        self._thumbs.load(live)
+        self._load_video_meta(live)
         self.files_chip.set_values(f"{len(paths)} files", readable_size(total))
         self.selected_chip.set_values(num=str(len(self._selected)))
         self.ready_label.setText(str(ready))
@@ -860,6 +921,86 @@ class VideoScreen(QWidget):
         self.separator_label.setVisible(bool(issues))
         self.output_label.setText(self.settings.get("destination") or "Beside each source")
         self._update_summary()
+
+    def _stop_meta_worker(self) -> None:
+        worker = getattr(self, "_meta_worker", None)
+        if worker is not None:
+            self._meta_worker = None
+            try:
+                worker.cancel()
+                worker.wait(500)
+            except RuntimeError:
+                pass
+
+    def _meta_done(self, worker) -> None:
+        if self._meta_worker is worker:
+            self._meta_worker = None
+
+    def _load_video_meta(self, paths: list[str]) -> None:
+        self._stop_meta_worker()
+        if not self.isVisible():
+            return
+        missing = [p for p in paths if str(Path(p)) not in self._meta_cache]
+        if not missing:
+            return
+        from .thumbnails import VideoMetaWorker
+
+        worker = VideoMetaWorker(missing, self)
+        worker.ready.connect(self._meta_ready)
+        worker.finished.connect(lambda w=worker: self._meta_done(w))
+        self._meta_worker = worker
+        if hasattr(self.view, "track"):
+            self.view.track(worker)
+        worker.start()
+
+    def _meta_ready(self, path: str, meta: dict[str, str]) -> None:
+        from datetime import datetime
+
+        key = str(Path(path))
+        self._meta_cache[key] = meta
+        if meta.get("duration") and meta["duration"] != "—":
+            self._durations[key] = meta["duration"]
+        index = self._row_index.get(path)
+        if index is not None:
+            item = Path(path)
+            folder = item.parent.name or str(item.parent)
+            try:
+                created = datetime.fromtimestamp(item.stat().st_ctime).strftime("%Y-%m-%d")
+            except OSError:
+                created = "—"
+            self.table.update_cells(
+                index,
+                extras=(
+                    meta.get("resolution", "—"),
+                    meta.get("codec", "—"),
+                    meta.get("fps", "—"),
+                    meta.get("bitrate", "—"),
+                    meta.get("streams", "—"),
+                    folder,
+                    created,
+                    meta.get("aspect", "—"),
+                    meta.get("container", "—"),
+                    meta.get("audio", "—"),
+                ),
+                detail=meta.get("duration", "—"),
+            )
+
+    def _thumb_ready(self, path: str, pixmap) -> None:
+        index = self._row_index.get(path)
+        if index is not None:
+            self.table.update_thumbnail(index, pixmap)
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._thumbs.stop()
+        self._stop_meta_worker()
+        super().hideEvent(event)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._thumbs.resume()
+        if hasattr(self, "_shown"):
+            live = [p for p in self._shown if Path(p).is_file() and self._supported(p)]
+            self._load_video_meta(live)
 
     def _summary(self) -> tuple[tuple[str, str], ...]:
         count = len(self._selected)
@@ -889,12 +1030,15 @@ class VideoScreen(QWidget):
         keep = ("keep originals" if settings.get("keep_originals")
                 else "delete permanently" if settings.get("delete_permanently")
                 else "recycle originals")
+        dest = str(settings.get("destination") or "").strip() or "Beside each source"
         return (
             (f"{count} video{'s' if count != 1 else ''}", "strong"),
             ("→", "sep"),
             (detail, "normal"),
             ("·", "sep"),
             (keep, "normal"),
+            ("·", "sep"),
+            (f"Output → {dest}", "normal"),
         )
 
     def _estimate(self) -> str:
@@ -1083,20 +1227,21 @@ class VideoScreen(QWidget):
         if (not confirmed
                 and not settings.get("keep_originals", True)
                 and settings.get("delete_permanently", False)):
-            self.view.show_sheet(
-                "Delete originals permanently?",
-                f"{len(specs)} source file{'s' if len(specs) != 1 else ''} will bypass the Recycle Bin",
-                label(
+            from .base import confirm_delete_permanently
+
+            if not confirm_delete_permanently(
+                self.view,
+                self.theme,
+                subtitle=f"{len(specs)} source file{'s' if len(specs) != 1 else ''} will bypass the Recycle Bin",
+                message=(
                     "Verified original videos will be deleted permanently after processing. "
-                    "This cannot be undone.",
-                    size=12, color=self.theme.text_2, wrap=True,
+                    "This cannot be undone."
                 ),
-                "Turn off Delete permanently to keep a Recycle Bin copy instead.",
-                [("Cancel", self.view.close_sheet, False),
-                 ("Start & delete permanently",
-                  lambda: self._start_plan(plan, confirmed=True), True)],
-            )
-            return
+                note="Turn off Delete permanently to keep a Recycle Bin copy instead.",
+                confirm_label="Delete permanently",
+                on_confirm=lambda: self._start_plan(plan, confirmed=True),
+            ):
+                return
         extension = str(settings.get("extension", "mp4")).upper()
         remux = str(settings.get("video_action", "convert")) == "remux"
         action = "remux" if remux else "encode"

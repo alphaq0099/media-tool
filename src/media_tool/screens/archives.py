@@ -1014,20 +1014,21 @@ class ArchivesScreen(QWidget):
         if (not confirmed
                 and not settings.get("keep_originals", True)
                 and settings.get("delete_permanently", False)):
-            self.view.show_sheet(
-                "Delete originals permanently?",
-                f"{len(specs)} archive{'s' if len(specs) != 1 else ''} will delete verified sources permanently",
-                label(
+            from .base import confirm_delete_permanently
+
+            if not confirm_delete_permanently(
+                self.view,
+                self.theme,
+                subtitle=f"{len(specs)} archive{'s' if len(specs) != 1 else ''} will delete verified sources permanently",
+                message=(
                     "Verified source files will be deleted permanently (skipping the Recycle Bin) "
-                    "after the archive is committed. This cannot be undone.",
-                    size=12, color=self.theme.text_2, wrap=True,
+                    "after the archive is committed. This cannot be undone."
                 ),
-                "Turn off Delete permanently to keep a Recycle Bin copy instead.",
-                [("Cancel", self.view.close_sheet, False),
-                 ("Start & delete permanently",
-                  lambda: self._start_plan(plan, confirmed=True), True)],
-            )
-            return
+                note="Turn off Delete permanently to keep a Recycle Bin copy instead.",
+                confirm_label="Delete permanently",
+                on_confirm=lambda: self._start_plan(plan, confirmed=True),
+            ):
+                return
         try:
             specs = self._authorize(specs)
         except ValueError as error:

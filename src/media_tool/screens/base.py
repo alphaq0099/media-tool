@@ -173,3 +173,72 @@ class PlanTask(QThread):
 
 def target_name(path: Path, extension: str) -> str:
     return f"{path.stem}.{extension}"
+
+
+_SKIP_DELETE_PERMANENT_KEY = "confirmations/skip_delete_permanently"
+
+
+def confirm_delete_permanently(
+    view,
+    theme,
+    *,
+    title: str = "Delete originals permanently?",
+    subtitle: str = "Skips the Recycle Bin",
+    message: str,
+    note: str = "Turn off Delete permanently to move verified originals to the Recycle Bin instead.",
+    confirm_label: str = "Delete permanently",
+    on_confirm,
+) -> bool:
+    """Show a compact confirmation sheet with a persistent 'Don't ask again' box.
+
+    Returns True when the caller may proceed immediately (user previously opted out).
+    """
+    from PySide6.QtCore import QSettings, Qt
+    from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+    from ..design.primitives import CheckBox, label
+
+    store = QSettings("MediaTool", "MediaTool")
+    if store.value(_SKIP_DELETE_PERMANENT_KEY, False, type=bool):
+        return True
+
+    body = QWidget()
+    layout = QVBoxLayout(body)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(10)
+    layout.addWidget(label(message, size=12, color=theme.text_2, wrap=True))
+
+    state = {"checked": False}
+    check_row = QWidget()
+    check_row.setCursor(Qt.CursorShape.PointingHandCursor)
+    row_layout = QHBoxLayout(check_row)
+    row_layout.setContentsMargins(0, 0, 0, 0)
+    row_layout.setSpacing(8)
+    box = CheckBox(theme, False)
+    text = label("Don't ask again", size=11.5, color=theme.text_2)
+    row_layout.addWidget(box)
+    row_layout.addWidget(text)
+    row_layout.addStretch(1)
+
+    def _toggle(_event) -> None:
+        state["checked"] = not state["checked"]
+        box.setChecked(state["checked"])
+
+    check_row.mouseReleaseEvent = _toggle
+    layout.addWidget(check_row)
+
+    def _accept() -> None:
+        if state["checked"]:
+            store.setValue(_SKIP_DELETE_PERMANENT_KEY, True)
+        view.close_sheet()
+        on_confirm()
+
+    view.show_sheet(
+        title,
+        subtitle,
+        body,
+        note,
+        [("Cancel", view.close_sheet, False),
+         (confirm_label, _accept, True)],
+        compact=True,
+    )
+    return False

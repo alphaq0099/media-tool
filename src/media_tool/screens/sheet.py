@@ -87,11 +87,14 @@ class SheetOverlay(QWidget):
         self.foot_note.setWordWrap(True)
         self._foot_row.addWidget(self.foot_note, 1)
         self._actions: list[QWidget] = []
+        self._compact = False
         outer.addWidget(self.foot)
 
     # -- presentation ----------------------------------------------------
     def present(self, title: str, subtitle: str, content: QWidget,
-                note: str = "", actions: Sequence[tuple[str, Callable, bool]] = ()) -> None:
+                note: str = "", actions: Sequence[tuple[str, Callable, bool]] = (),
+                *, compact: bool = False) -> None:
+        self._compact = bool(compact)
         self.title.setText(title)
         self.subtitle.setText(subtitle)
         self.subtitle.setVisible(bool(subtitle))
@@ -148,8 +151,13 @@ class SheetOverlay(QWidget):
 
     # -- geometry --------------------------------------------------------
     def _place(self) -> None:
-        width = min(680, max(360, self.width() - 80))
-        height = min(620, max(280, self.height() - 100))
+        if getattr(self, "_compact", False):
+            width = min(420, max(320, self.width() - 80))
+            hint_h = self.card.sizeHint().height()
+            height = min(230, max(168, hint_h))
+        else:
+            width = min(680, max(360, self.width() - 80))
+            height = min(620, max(280, self.height() - 100))
         self.card.setGeometry(
             (self.width() - width) // 2,
             (self.height() - height) // 2,

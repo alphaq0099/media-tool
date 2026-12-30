@@ -644,9 +644,9 @@ def test_audio_task_reveals_only_the_fields_it_uses(opened_audio):
     assert screen.edit_group.isVisibleTo(screen)
     assert not screen.edit_group.header._collapsed
     assert screen.trim_start.isEnabled()
-    # Option A: a field the task does not read stays mounted but disabled.
+    # Inapplicable fields are hidden so only the active task's controls remain visible.
     assert not screen.split_ranges.isEnabled()
-    assert not screen.split_ranges.isHidden()
+    assert screen.split_ranges.isHidden()
     assert screen.fade_in.isEnabled()
     assert screen.levels_group.header._collapsed
     assert screen.runbar.primary.text() == "Start trim"
@@ -1310,12 +1310,12 @@ def test_live_archive_mode_select_returns_to_the_archives_mode(opened_archives):
 
     # The watcher carries the same door, so the choice is never out of reach.
     watcher_screen = watcher.pane.screen
-    assert watcher_screen.mode_select.select.currentIndex() == 0
-    watcher_screen.mode_select.select.setCurrentIndex(2)
+    assert watcher_screen.mode_select.select.currentIndex() == 2
+    watcher_screen.mode_select.select.setCurrentIndex(1)
 
     assert shell.workspace.tab(tab).active == view.state.id
     assert screen.mode_select.select.currentIndex() == ARCHIVE_MODES.index("separate")
-    assert watcher_screen.mode_select.select.currentIndex() == 0
+    assert watcher_screen.mode_select.select.currentIndex() == 2
 
 
 def test_archives_encryption_keeps_passwords_out_of_settings(opened_archives):

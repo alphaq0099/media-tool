@@ -7,13 +7,17 @@ runs are the same frozen specifications.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QImage, QIntValidator, QPixmap
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QScrollArea,
@@ -21,9 +25,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..design import icons
 from ..design.primitives import (
     Button,
+    CheckBox,
     Chip,
+    ElidedLabel,
     IconButton,
     RangeField,
     Segmented,
@@ -73,6 +80,216 @@ MODE_LABELS = ("Keep original", "Fit within", "Percent")
 FORMAT_NAMES = {"webp": "WebP", "jpg": "JPEG", "png": "PNG"}
 MAX_SHEET_ROWS = 300
 MAX_DIMENSION_READS = 400
+MAX_THUMB_CACHE_BYTES = 64 * 1024 * 1024
+THUMB_W = 136
+THUMB_H = 92
+
+
+class _ThumbnailWorker(QThread):
+    """Decode scaled image previews off the GUI thread."""
+
+    ready = Signal(str, QImage)
+
+    def __init__(self, paths: list[str], parent: QWidget | None = None):
+        super().__init__(parent)
+        self._paths = list(paths)
+        self._stop = threading.Event()
+
+    def cancel(self) -> None:
+        self._stop.set()
+        self.requestInterruption()
+
+    def run(self) -> None:  # noqa: N802
+        try:
+            from PIL import Image, ImageOps
+        except Exception:
+            return
+        for path in self._paths:
+            if self._stop.is_set() or self.isInterruptionRequested():
+                return
+            try:
+                with Image.open(path) as img:
+                    img = ImageOps.exif_transpose(img)
+                    img.thumbnail((THUMB_W * 2, THUMB_H * 2))
+                    rgba = img.convert("RGBA")
+                    data = rgba.tobytes("raw", "RGBA")
+                    qimg = QImage(
+                        data, rgba.width, rgba.height,
+                        rgba.width * 4, QImage.Format.Format_RGBA8888,
+                    ).copy()
+            except Exception:
+                continue
+            if not self._stop.is_set() and not self.isInterruptionRequested():
+                self.ready.emit(path, qimg)
+
+
+class _ThumbnailCard(QFrame):
+    def __init__(
+        self,
+        theme,
+        *,
+        path: str,
+        name: str,
+        meta: str,
+        selected: bool,
+        pixmap: QPixmap | None,
+        supported: bool,
+        on_toggle,
+        on_remove,
+    ):
+        super().__init__()
+        self.theme = theme
+        self._path = path
+        self._selected = bool(selected)
+        self._on_toggle = on_toggle
+        self.setObjectName("ThumbCard")
+        self.setFixedWidth(154)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._apply_style()
+
+        column = QVBoxLayout(self)
+        column.setContentsMargins(8, 8, 8, 8)
+        column.setSpacing(6)
+
+        preview_wrap = QFrame()
+        preview_wrap.setFixedSize(THUMB_W, THUMB_H)
+        preview_wrap.setStyleSheet(
+            f"background: {theme.surface_2}; border: 1px solid {theme.border}; "
+            f"border-radius: 7px;"
+        )
+        preview_layout = QVBoxLayout(preview_wrap)
+        preview_layout.setContentsMargins(0, 0, 0, 0)
+        self.preview = QLabel()
+        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview.setStyleSheet("border: none; background: transparent;")
+        preview_layout.addWidget(self.preview)
+        self.set_pixmap(pixmap, supported)
+        column.addWidget(preview_wrap)
+
+        name_row = QHBoxLayout()
+        name_row.setContentsMargins(0, 0, 0, 0)
+        name_row.setSpacing(4)
+        self.checkbox = CheckBox(theme, self._selected)
+        name_row.addWidget(self.checkbox)
+        name_row.addWidget(ElidedLabel(name, theme, size=11.5), 1)
+        remove = IconButton(theme, "x", size=11, box=18, tooltip="Remove")
+        remove.clicked.connect(on_remove)
+        name_row.addWidget(remove)
+        column.addLayout(name_row)
+
+        column.addWidget(label(meta, size=10.5, mono=True, color=theme.text_3))
+
+    def _apply_style(self) -> None:
+        if self._selected:
+            self.setStyleSheet(
+                f"QFrame#ThumbCard {{ background: {self.theme.accent_soft}; "
+                f"border: 1px solid {self.theme.accent_line}; border-radius: 9px; }}"
+            )
+        else:
+            self.setStyleSheet(
+                f"QFrame#ThumbCard {{ background: {self.theme.surface}; "
+                f"border: 1px solid {self.theme.border}; border-radius: 9px; }}"
+                f"QFrame#ThumbCard:hover {{ border-color: {self.theme.border_2}; }}"
+            )
+
+    def set_pixmap(self, pixmap: QPixmap | None, supported: bool = True) -> None:
+        if pixmap is not None and not pixmap.isNull():
+            scaled = pixmap.scaled(
+                THUMB_W - 4, THUMB_H - 4,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            self.preview.setPixmap(scaled)
+        else:
+            self.preview.setPixmap(icons.pixmap(
+                "image" if supported else "alert",
+                self.theme.text_3, 22,
+            ))
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(
+            event.position().toPoint()
+        ):
+            self._selected = not self._selected
+            self.checkbox.setChecked(self._selected)
+            self._apply_style()
+            self._on_toggle(self._selected)
+
+
+class _ThumbnailGrid(QScrollArea):
+    def __init__(self, theme):
+        super().__init__()
+        self.theme = theme
+        self.setObjectName("TableCard")
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._host = QWidget()
+        self._host.setObjectName("TableBody")
+        self._grid = QGridLayout(self._host)
+        self._grid.setContentsMargins(12, 12, 12, 12)
+        self._grid.setSpacing(10)
+        self._grid.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        self.setWidget(self._host)
+        self._cards: dict[str, _ThumbnailCard] = {}
+        self._order: list[str] = []
+        self._empty = label("No images added yet", size=12, color=theme.text_3)
+        self._empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._grid.addWidget(self._empty, 0, 0)
+        self._cols = 0
+
+    def _col_count(self) -> int:
+        width = max(160, self.viewport().width() - 24)
+        return max(1, width // 164)
+
+    def set_items(self, items: list[dict[str, Any]], cache: dict[str, QPixmap]) -> None:
+        while self._grid.count():
+            entry = self._grid.takeAt(0)
+            widget = entry.widget()
+            if widget is not None and widget is not self._empty:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+        self._cards.clear()
+        self._order.clear()
+        if not items:
+            self._empty.show()
+            self._grid.addWidget(self._empty, 0, 0)
+            return
+        self._empty.hide()
+        cols = self._col_count()
+        self._cols = cols
+        for idx, row in enumerate(items):
+            path = row["path"]
+            card = _ThumbnailCard(
+                self.theme,
+                path=path,
+                name=row["name"],
+                meta=f"{row['size']} · {row['detail']}",
+                selected=row["selected"],
+                pixmap=cache.get(path),
+                supported=row["supported"],
+                on_toggle=row["on_toggle"],
+                on_remove=row["on_remove"],
+            )
+            self._cards[path] = card
+            self._order.append(path)
+            self._grid.addWidget(card, idx // cols, idx % cols)
+
+    def update_thumbnail(self, path: str, pixmap: QPixmap) -> None:
+        card = self._cards.get(path)
+        if card is not None:
+            card.set_pixmap(pixmap, True)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        cols = self._col_count()
+        if cols != self._cols and self._order:
+            self._cols = cols
+            for idx, path in enumerate(self._order):
+                card = self._cards.get(path)
+                if card is not None:
+                    self._grid.addWidget(card, idx // cols, idx % cols)
 
 
 def _whole(text: str, default: int) -> int:
@@ -90,16 +307,25 @@ class ImagesScreen(QWidget):
         self.session = view.state
         self.settings = dict(DEFAULTS)
         self.settings.update({key: value for key, value in self.session.settings.items()
-                              if key in DEFAULTS or key == "_selection_known"})
+                              if key in DEFAULTS or key in ("_selection_known", "_view_mode")})
         selected = set(self.session.selected)
         if not selected and not self.settings.get("_selection_known"):
             selected = set(self.session.inputs)
         self._selected = selected
         self._filter = 0
+        self._view_mode = str(self.settings.get("_view_mode") or "list")
+        if self._view_mode not in ("list", "grid"):
+            self._view_mode = "list"
         self._plan: Any = None
         self._plan_task: PlanTask | None = None
         self._start_when_planned = False
         self._dimension_cache: dict[str, str] = {}
+        self._meta_cache: dict[str, tuple[str, str]] = {}
+        self._thumb_cache: OrderedDict[str, tuple[QPixmap, int]] = OrderedDict()
+        self._thumb_cache_bytes = 0
+        self._thumb_worker: _ThumbnailWorker | None = None
+        self._visible_thumb_paths: list[str] = []
+        self.destroyed.connect(self._stop_thumb_worker)
         self._build()
 
     # -- construction ----------------------------------------------------
@@ -188,17 +414,26 @@ class ImagesScreen(QWidget):
         self.filter_tabs = Segmented(
             self.theme, ("All", "Images", "Issues"), on_change=self._filter_changed)
         head_row.addWidget(self.filter_tabs)
-        list_view = IconButton(self.theme, "list", size=14, tooltip="List view")
-        list_view.setEnabled(False)
-        head_row.addWidget(list_view)
-        grid_view = IconButton(self.theme, "grid", size=14, tooltip="Grid view arrives later")
-        grid_view.setEnabled(False)
-        head_row.addWidget(grid_view)
+        self.list_view_btn = IconButton(self.theme, "list", size=14, tooltip="List view")
+        self.list_view_btn.clicked.connect(lambda: self._set_view_mode("list"))
+        head_row.addWidget(self.list_view_btn)
+        self.grid_view_btn = IconButton(self.theme, "grid", size=14, tooltip="Thumbnail grid view")
+        self.grid_view_btn.clicked.connect(lambda: self._set_view_mode("grid"))
+        head_row.addWidget(self.grid_view_btn)
         list_head.setFixedHeight(30)
         column.addWidget(list_head)
 
-        self.table = FileTable(self.theme, ("File", "Size", "Dimensions"), ())
+        self.table = FileTable(
+            self.theme,
+            ("File", "Format", "Color", "Modified", "Folder", "Created", "Aspect", "Color space", "DPI", "Size", "Dimensions"),
+            (),
+            col_widths=(64, 68, 96, 128, 96, 70, 94, 72, 82, 104),
+            default_hidden=("Folder", "Created", "Aspect", "Color space", "DPI"),
+        )
         column.addWidget(self.table, 1)
+        self.thumb_grid = _ThumbnailGrid(self.theme)
+        column.addWidget(self.thumb_grid, 1)
+        self._sync_view_mode()
 
         foot = QWidget()
         foot_row = QHBoxLayout(foot)
@@ -220,7 +455,9 @@ class ImagesScreen(QWidget):
         self.output_label = label("", size=11.5, mono=True, name="MonoValue",
                                   color=self.theme.text_2)
         foot_row.addWidget(self.output_label)
+        foot.setVisible(False)
         column.addWidget(foot)
+        column.addSpacing(14)
         return canvas
 
     def _inspector(self) -> Inspector:
@@ -234,9 +471,10 @@ class ImagesScreen(QWidget):
             index=EXTENSIONS.index(str(self.settings.get("extension", "webp"))),
             full=True, on_change=lambda _index: self._changed())
         fmt.add(self.format_seg)
+        q_val = int(self.settings.get("image_quality", 85))
         self.quality = RangeField(
-            self.theme, "Quality", hint="visually lossless", minimum=40, maximum=100,
-            value=int(self.settings.get("image_quality", 85)))
+            self.theme, "Quality", hint=self._quality_hint(q_val), minimum=40, maximum=100,
+            value=q_val)
         self.quality.slider.valueChanged.connect(self._changed)
         fmt.add(self.quality)
 
@@ -252,21 +490,27 @@ class ImagesScreen(QWidget):
         self.fit = TextField(
             self.theme, "Fit within",
             value=str(self.settings.get("resize_width", 2560)), mono=True, suffix="px")
+        self.fit.edit.setValidator(QIntValidator(1, 40000, self.fit.edit))
         self.fit.edit.textChanged.connect(self._changed)
         self.scale = TextField(
             self.theme, "Scale", value=str(self.settings.get("resize_percent", 50)),
             mono=True, suffix="%")
+        self.scale.edit.setValidator(QIntValidator(1, 400, self.scale.edit))
         self.scale.edit.textChanged.connect(self._changed)
+        self.scale.edit.setFixedWidth(72)
+        self.no_upscale = SwitchRow(
+            self.theme, "Enlarge", note="Allow enlarging originals smaller than the limit",
+            checked=not bool(self.settings.get("resize_no_upscale", True)))
+        self.no_upscale.switch.toggled.connect(self._changed)
         # Fit within and Scale are the same 1-of-N control. One fixed slot
         # reserves the tallest shape, so choosing Percent does not move the
         # switches below it.
         self.size_slot = FieldSlot()
         self.size_slot.hold(self.fit, self.scale)
         resize.add(self.size_slot)
-        self.no_upscale = SwitchRow(
-            self.theme, "Don’t enlarge", note="Keep originals smaller than the limit",
-            checked=bool(self.settings.get("resize_no_upscale", True)))
-        self.no_upscale.switch.toggled.connect(self._changed)
+        self.resize_note = label("", size=10.5, color=self.theme.warn, wrap=True)
+        self.resize_note.setVisible(False)
+        resize.add(self.resize_note, gap=2)
         resize.add(self.no_upscale, gap=0)
         self.aspect = SwitchRow(
             self.theme, "Preserve aspect ratio",
@@ -365,7 +609,7 @@ class ImagesScreen(QWidget):
             "resize_height": fit,
             "resize_percent": _whole(self.scale.edit.text(), 50),
             "resize_aspect": self.aspect.switch.isChecked(),
-            "resize_no_upscale": self.no_upscale.switch.isChecked(),
+            "resize_no_upscale": not self.no_upscale.switch.isChecked(),
             "keep_originals": not self.delete_original.switch.isChecked(),
             "delete_permanently": (self.delete_original.switch.isChecked()
                                    and self.delete_permanently.switch.isChecked()),
@@ -399,16 +643,44 @@ class ImagesScreen(QWidget):
         self._sync_summaries()
         self._update_summary()
 
+    @staticmethod
+    def _quality_hint(value: int) -> str:
+        if value >= 95:
+            return "near-lossless"
+        if value >= 85:
+            return "visually lossless"
+        if value >= 70:
+            return "high quality"
+        if value >= 50:
+            return "balanced"
+        return "smaller file"
+
     def _sync_summaries(self) -> None:
         if not hasattr(self, "format_group"):
             return
         index = max(0, self.format_seg.current())
+        q_val = self.quality.slider.value()
+        self.quality.set_hint(self._quality_hint(q_val))
         self.format_group.set_summary(
-            f"{EXTENSION_LABELS[index]} · {self.quality.slider.value()}")
+            f"{EXTENSION_LABELS[index]} · {q_val}")
         mode = MODES[max(0, min(2, self.mode.select.currentIndex()))]
         self.resize_group.set_summary(
             {"none": "Keep original", "dimensions": "Fit within",
              "percent": "Percent"}[mode])
+        if hasattr(self, "resize_note"):
+            note = ""
+            color = self.theme.warn
+            if mode == "percent":
+                raw = self.scale.edit.text().strip()
+                pct = _whole(raw, -1) if raw else -1
+                if pct < 1 or pct > 400:
+                    note = "Scale must be between 1% and 400%."
+                    color = self.theme.danger
+                elif pct > 100 and not self.no_upscale.switch.isChecked():
+                    note = "Turn on Enlarge to scale above 100%."
+            self.resize_note.setText(note)
+            self.resize_note.setStyleSheet(f"color: {color};")
+            self.resize_note.setVisible(bool(note))
         keeping = (self.keep_exif.switch.isChecked()
                    and self.keep_profile.switch.isChecked())
         self.metadata_group.set_summary("Preserve" if keeping else "Strip")
@@ -422,6 +694,7 @@ class ImagesScreen(QWidget):
         keeping = self.keep_exif.switch.isChecked()
         if not keeping:
             self.keep_profile.switch.setChecked(False)
+        self.keep_profile.setVisible(keeping)
         set_available(self.keep_profile, keeping, "Keep EXIF first")
         self._changed()
 
@@ -435,31 +708,189 @@ class ImagesScreen(QWidget):
             self.size_slot.reveal(
                 self.fit if mode == "dimensions" else
                 self.scale if mode == "percent" else None)
+            self.size_slot.setVisible(mode != "none")
             set_available(self.fit, mode == "dimensions", "Fit within only")
             set_available(self.scale, mode == "percent", "Percent only")
+            self.no_upscale.setVisible(mode != "none")
             set_available(
                 self.no_upscale, mode != "none", "Nothing is being resized")
+            # Put [80] % on the left and "Enlarge [toggle]" tightly together on the right.
+            scale_col = self.scale.layout()
+            sw_row = self.no_upscale.layout()
+            if mode == "percent" and scale_col is not None and scale_col.count() >= 2:
+                input_row = scale_col.itemAt(1).layout()
+                if input_row is not None and input_row.indexOf(self.no_upscale) < 0:
+                    if sw_row is not None and sw_row.count() >= 3:
+                        # Move the spacer before the label so label sits right next to toggle.
+                        item = sw_row.takeAt(1)
+                        if item is not None:
+                            sw_row.insertItem(0, item)
+                    input_row.addStretch(1)
+                    input_row.addWidget(self.no_upscale, 0)
+            elif hasattr(self, "resize_group"):
+                if sw_row is not None and sw_row.count() >= 3 and sw_row.itemAt(0).spacerItem() is not None:
+                    item = sw_row.takeAt(0)
+                    if item is not None:
+                        sw_row.insertItem(1, item)
+                body = self.resize_group.body_layout if hasattr(self.resize_group, "body_layout") else self.resize_group.layout()
+                if body is not None and body.indexOf(self.no_upscale) < 0:
+                    body.addWidget(self.no_upscale)
+            self.aspect.setVisible(mode == "dimensions")
             set_available(
                 self.aspect, mode == "dimensions", "Fit within only")
         self._changed()
 
+    def _set_view_mode(self, mode: str) -> None:
+        if mode not in ("list", "grid") or mode == self._view_mode:
+            return
+        self._view_mode = mode
+        self.settings["_view_mode"] = mode
+        self._sync_view_mode()
+        self._remember()
+        self._refresh()
+
+    def _sync_view_mode(self) -> None:
+        is_grid = self._view_mode == "grid"
+        self.table.setVisible(not is_grid)
+        self.thumb_grid.setVisible(is_grid)
+        self.list_view_btn.setIcon(icons.icon(
+            "list", self.theme.text_3 if is_grid else self.theme.accent, 14,
+            active=self.theme.text))
+        self.grid_view_btn.setIcon(icons.icon(
+            "grid", self.theme.accent if is_grid else self.theme.text_3, 14,
+            active=self.theme.text))
+
+    def _thumb_done(self, worker: _ThumbnailWorker) -> None:
+        if self._thumb_worker is worker:
+            self._thumb_worker = None
+
+    def _stop_thumb_worker(self) -> None:
+        worker = getattr(self, "_thumb_worker", None)
+        if worker is not None:
+            self._thumb_worker = None
+            try:
+                worker.cancel()
+                worker.wait(500)
+            except RuntimeError:
+                pass
+
+    def _thumb_pixmap(self, path: str) -> QPixmap | None:
+        entry = self._thumb_cache.get(path)
+        if entry is None:
+            return None
+        self._thumb_cache.move_to_end(path)
+        return entry[0]
+
+    def _thumb_ready(self, path: str, image: QImage) -> None:
+        if image.isNull():
+            return
+        pixmap = QPixmap.fromImage(image)
+        cost = max(1, image.sizeInBytes())
+        previous = self._thumb_cache.pop(path, None)
+        if previous is not None:
+            self._thumb_cache_bytes -= previous[1]
+        self._thumb_cache[path] = (pixmap, cost)
+        self._thumb_cache_bytes += cost
+        while self._thumb_cache and self._thumb_cache_bytes > MAX_THUMB_CACHE_BYTES:
+            _old_key, (_old_pix, old_cost) = self._thumb_cache.popitem(last=False)
+            self._thumb_cache_bytes -= old_cost
+        if self._view_mode == "grid":
+            self.thumb_grid.update_thumbnail(path, pixmap)
+        else:
+            row_index = getattr(self, "_list_row_index", {}).get(path)
+            if row_index is not None:
+                self.table.update_thumbnail(row_index, pixmap)
+
+    def _load_thumbnails(self, paths: list[str]) -> None:
+        self._visible_thumb_paths = list(paths)
+        self._stop_thumb_worker()
+        if not self.isVisible():
+            return
+        missing = [p for p in paths if p not in self._thumb_cache]
+        if not missing:
+            return
+        worker = _ThumbnailWorker(missing, self)
+        worker.ready.connect(self._thumb_ready)
+        worker.finished.connect(lambda w=worker: self._thumb_done(w))
+        self._thumb_worker = worker
+        self.view.track(worker)
+        worker.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._stop_thumb_worker()
+        super().hideEvent(event)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self._visible_thumb_paths:
+            self._load_thumbnails(self._visible_thumb_paths)
+
+    def _image_meta(self, path: Path) -> tuple[str, str, str, str, str]:
+        key = str(path)
+        cached = self._meta_cache.get(key)
+        if cached is not None and len(cached) == 5:
+            return cached
+        fmt = (path.suffix.lstrip(".") or "—").upper()
+        color = "—"
+        aspect = "—"
+        colorspace = "—"
+        dpi_text = "—"
+        try:
+            import math
+            from PIL import Image
+            with Image.open(path) as img:
+                if img.format:
+                    fmt = str(img.format).upper()
+                mode = str(img.mode or "")
+                color = mode or "—"
+                w, h = img.size
+                if w > 0 and h > 0:
+                    g = math.gcd(w, h)
+                    rw, rh = w // g, h // g
+                    aspect = f"{w / h:.2f}:1" if (rw > 32 or rh > 32) else f"{rw}:{rh}"
+                if img.info.get("icc_profile"):
+                    colorspace = "ICC"
+                elif mode in ("RGB", "RGBA"):
+                    colorspace = "sRGB"
+                elif mode == "CMYK":
+                    colorspace = "CMYK"
+                elif mode in ("L", "LA"):
+                    colorspace = "Gray"
+                dpi = img.info.get("dpi")
+                if dpi and dpi[0]:
+                    dpi_text = f"{round(float(dpi[0]))} DPI"
+        except Exception:
+            pass
+        result = (fmt, color, aspect, colorspace, dpi_text)
+        self._meta_cache[key] = result
+        return result
+
     # -- rows ------------------------------------------------------------
     def _refresh(self) -> None:
+        from datetime import datetime
+
         paths = self._paths()
         self._shown = paths
         known = set(paths)
         self._selected &= known
         rows = []
+        thumb_items = []
         ready = issues = 0
         total = 0
         reads = 0
         for path in paths:
             item = Path(path)
+            folder = item.parent.name or str(item.parent)
             try:
-                size = item.stat().st_size
+                info = item.stat()
+                size = info.st_size
+                modified = datetime.fromtimestamp(info.st_mtime).strftime("%Y-%m-%d")
+                created = datetime.fromtimestamp(info.st_ctime).strftime("%Y-%m-%d")
                 exists = True
             except OSError:
                 size = 0
+                modified = "—"
+                created = "—"
                 exists = False
             total += size
             supported = exists and self._supported(path)
@@ -472,14 +903,17 @@ class ImagesScreen(QWidget):
             if self._filter == 2 and supported:
                 continue
             detail = "—"
+            fmt = (item.suffix.lstrip(".") or "—").upper()
+            color = aspect = colorspace = dpi_text = "—"
             if supported:
                 cached = str(item) in self._dimension_cache
                 if cached or reads < MAX_DIMENSION_READS:
                     detail = self._detail(item)
+                    fmt, color, aspect, colorspace, dpi_text = self._image_meta(item)
                     if not cached:
                         reads += 1
             note = "" if supported else ("· missing" if not exists else "· unsupported here")
-            rows.append(dict(
+            row_data = dict(
                 name=item.name or path,
                 extension=(item.suffix.lstrip(".") or "file")[:5],
                 size=readable_size(size) if exists else "—",
@@ -488,8 +922,18 @@ class ImagesScreen(QWidget):
                 note=note,
                 on_remove=lambda _checked=False, value=path: self.remove(value),
                 on_toggle=lambda value, key=path: self.toggle(key, value),
-            ))
-        self.table.set_rows(rows)
+                thumbnail=self._thumb_pixmap(path),
+                extras=(fmt, color, modified, folder, created, aspect, colorspace, dpi_text),
+            )
+            rows.append(row_data)
+            thumb_items.append({**row_data, "path": path, "supported": supported})
+        self._list_row_index = {r["path"]: idx for idx, r in enumerate(thumb_items)}
+        if self._view_mode == "grid":
+            cache_view = {k: v[0] for k, v in self._thumb_cache.items()}
+            self.thumb_grid.set_items(thumb_items, cache_view)
+        else:
+            self.table.set_rows(rows)
+        self._load_thumbnails([r["path"] for r in thumb_items if r["supported"]])
         self.files_chip.set_values(f"{len(paths)} files", readable_size(total))
         self.selected_chip.set_values(num=str(len(self._selected)))
         self.ready_label.setText(str(ready))
@@ -517,12 +961,15 @@ class ImagesScreen(QWidget):
         keep = ("keep originals" if settings.get("keep_originals")
                 else "delete permanently" if settings.get("delete_permanently")
                 else "recycle originals")
+        dest = str(settings.get("destination") or "").strip() or "Beside each source"
         return (
             (f"{count} file{'s' if count != 1 else ''}", "strong"),
             ("→", "sep"),
             (f"{fmt} · quality {quality} · {size}", "normal"),
             ("·", "sep"),
             (keep, "normal"),
+            ("·", "sep"),
+            (f"Output → {dest}", "normal"),
         )
 
     def _estimate(self) -> str:
@@ -709,20 +1156,21 @@ class ImagesScreen(QWidget):
         if (not confirmed
                 and not self.settings.get("keep_originals", True)
                 and self.settings.get("delete_permanently", False)):
-            self.view.show_sheet(
-                "Delete originals permanently?",
-                f"{len(specs)} source file{'s' if len(specs) != 1 else ''} will bypass the Recycle Bin",
-                label(
+            from .base import confirm_delete_permanently
+
+            if not confirm_delete_permanently(
+                self.view,
+                self.theme,
+                subtitle=f"{len(specs)} source file{'s' if len(specs) != 1 else ''} will bypass the Recycle Bin",
+                message=(
                     "Verified original images will be deleted permanently after conversion. "
-                    "This cannot be undone.",
-                    size=12, color=self.theme.text_2, wrap=True,
+                    "This cannot be undone."
                 ),
-                "Turn off Delete permanently to keep a Recycle Bin copy instead.",
-                [("Cancel", self.view.close_sheet, False),
-                 ("Start & delete permanently",
-                  lambda: self._start_plan(plan, confirmed=True), True)],
-            )
-            return
+                note="Turn off Delete permanently to keep a Recycle Bin copy instead.",
+                confirm_label="Delete permanently",
+                on_confirm=lambda: self._start_plan(plan, confirmed=True),
+            ):
+                return
         extension = str(self.settings.get("extension", "webp")).upper()
         title = f"{len(specs)} images → {extension}"
         self.view.start_job(title, "images", specs)

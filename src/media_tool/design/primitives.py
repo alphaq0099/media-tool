@@ -615,21 +615,14 @@ class SwitchRow(QWidget):
         on_change: Callable[[bool], None] | None = None,
     ):
         super().__init__()
-        self.setMinimumHeight(48 if note else 34)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.setFixedHeight(32)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        if note:
+            self.setToolTip(note)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(10)
-        text = QVBoxLayout()
-        text.setContentsMargins(0, 0, 0, 0)
-        text.setSpacing(0)
-        text.addWidget(label(title, size=12.5, color=theme.text, name="SwitchTitle"))
-        if note:
-            # Notes wrap inside the inspector instead of widening the whole
-            # form; an unwrapped long note used to push fields past the window.
-            text.addWidget(label(note, size=10.5, color=theme.text_3,
-                                 name="SwitchNote", wrap=True))
-        row.addLayout(text)
+        row.addWidget(label(title, size=12.5, color=theme.text, name="SwitchTitle"))
         row.addStretch(1)
         self.switch = Switch(theme, checked)
         row.addWidget(self.switch)
@@ -733,8 +726,10 @@ class RangeField(QWidget):
         head.setContentsMargins(0, 0, 0, 0)
         head.addWidget(label(title, size=11.5, color=theme.text_2, name="FieldLabel"))
         head.addStretch(1)
+        self.hint_label = None
         if hint:
-            head.addWidget(label(hint, size=10.5, color=theme.text_3, name="FieldHint"))
+            self.hint_label = label(hint, size=10.5, color=theme.text_3, name="FieldHint")
+            head.addWidget(self.hint_label)
         column.addLayout(head)
 
         row = QHBoxLayout()
@@ -758,6 +753,10 @@ class RangeField(QWidget):
 
     def _changed(self, value: int) -> None:
         self.value_label.setText(str(value))
+
+    def set_hint(self, text: str) -> None:
+        if self.hint_label is not None:
+            self.hint_label.setText(text)
 
 
 class TextField(QWidget):
@@ -902,9 +901,45 @@ class Select(QComboBox):
         if self._delegate.view is not view:
             view.setItemDelegate(self._delegate)
             self._delegate.attach(view)
+        # Round the popup window cleanly without wiping the list's own surface.
+        popup = view.parentWidget()
+        if popup is not None:
+            popup.setObjectName("SelectPopupContainer")
+            popup.setWindowFlags(
+                Qt.WindowType.Popup
+                | Qt.WindowType.FramelessWindowHint
+                | Qt.WindowType.NoDropShadowWindowHint
+            )
+            popup.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            popup.setAutoFillBackground(False)
+            popup.setStyleSheet("#SelectPopupContainer { background: transparent; border: none; }")
+        view.setObjectName("SelectPopup")
+        view.setStyleSheet(
+            f"QListView#SelectPopup {{"
+            f"  background: {self.theme.surface_2};"
+            f"  border: 1px solid {self.theme.border_2};"
+            f"  border-radius: 8px;"
+            f"  padding: 4px;"
+            f"  color: {self.theme.text};"
+            f"  outline: none;"
+            f"}}"
+            f"QListView#SelectPopup::item {{"
+            f"  min-height: 28px;"
+            f"  padding: 0 10px;"
+            f"  border-radius: 6px;"
+            f"}}"
+        )
         # A new list opens with no row under the pointer.
         self._delegate.hovered = -1
         super().showPopup()
+        if popup is not None:
+            below = self.mapToGlobal(QPoint(0, self.height() + 4))
+            screen = self.screen()
+            if screen is not None:
+                bounds = screen.availableGeometry()
+                if below.y() + popup.height() > bounds.bottom():
+                    below.setY(max(bounds.top(), self.mapToGlobal(QPoint(0, 0)).y() - popup.height() - 4))
+            popup.move(below)
 
     def set_items(self, items: Sequence[str], *, index: int | None = None) -> None:
         """Replace the choices without announcing a change mid-update."""

@@ -76,9 +76,9 @@ LEVELS = (0, 1, 6, 9)
 LEVEL_LABELS = ("Store (fastest)", "Fast", "Balanced (normal)", "Maximum (slowest)")
 LEVEL_SHORT = {0: "store", 1: "fast", 6: "balanced", 9: "maximum"}
 LIVE_MODE_LABELS = (
-    "Live archive (watch folder)",
     "One combined archive",
     "One archive per input",
+    "Live archive (watch folder)",
 )
 MAX_FEED = 100
 ARCHIVE_SUBFOLDER = "Archives"
@@ -482,7 +482,7 @@ class LiveArchiveScreen(QWidget):
         archive = inspector.add_group("Archive")
         self.archive_group = archive
         self.mode_select = SelectField(
-            self.theme, "Mode", LIVE_MODE_LABELS, index=0)
+            self.theme, "Mode", LIVE_MODE_LABELS, index=2)
         self.mode_select.select.currentIndexChanged.connect(self._mode_changed)
         archive.add(self.mode_select)
         self.name_field = TextField(
@@ -667,14 +667,14 @@ class LiveArchiveScreen(QWidget):
         Archives session that opened this watcher and applies that mode there.
         """
         index = int(self.mode_select.select.currentIndex())
-        if index <= 0:
+        if index == 2:
             return
         self.mode_select.select.blockSignals(True)
         try:
-            self.mode_select.select.setCurrentIndex(0)
+            self.mode_select.select.setCurrentIndex(2)
         finally:
             self.mode_select.select.blockSignals(False)
-        mode = ("combined", "separate")[min(index, 2) - 1]
+        mode = ("combined", "separate")[max(0, min(index, 1))]
         tab = str(getattr(self.session, "tab", "") or "")
         self._open_archives()
         if not tab:
@@ -1051,20 +1051,20 @@ class LiveArchiveScreen(QWidget):
         if (not confirmed
                 and not self.settings.get("keep_originals", True)
                 and self.settings.get("delete_permanently", False)):
-            self.view.show_sheet(
-                "Delete originals permanently?",
-                "Skips the Recycle Bin",
-                label(
+            from .base import confirm_delete_permanently
+
+            if not confirm_delete_permanently(
+                self.view,
+                self.theme,
+                message=(
                     "Live Archive will permanently delete each source file after it is "
-                    "archived and verified. This cannot be undone.",
-                    size=12, color=self.theme.text_2, wrap=True,
+                    "archived and verified. This cannot be undone."
                 ),
-                "Turn off Delete permanently to move verified originals to the Recycle Bin instead.",
-                [("Cancel", self.view.close_sheet, False),
-                 ("Start & delete permanently",
-                  lambda: (self.view.close_sheet(), self.start(confirmed=True)), True)],
-            )
-            return
+                note="Turn off Delete permanently to move verified originals to the Recycle Bin instead.",
+                confirm_label="Delete permanently",
+                on_confirm=lambda: self.start(confirmed=True),
+            ):
+                return
         state = str((self.view.watcher_snapshot() or {}).get("state") or "stopped")
         if state not in ("stopped", ""):
             self.view.stop_watcher()

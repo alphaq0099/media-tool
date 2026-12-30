@@ -68,6 +68,8 @@ DEFAULTS: dict[str, Any] = {
     "audio_start": "0",
     "audio_end": "",
     "audio_ranges": "",
+    "audio_join_order": (),
+    "audio_join_ranges": "",
     "audio_gain": 0.0,
     "audio_lufs": -16.0,
     "audio_true_peak": -1.5,
@@ -170,6 +172,16 @@ class AudioScreen(QWidget):
         self._plan_task: PlanTask | None = None
         self._start_when_planned = False
         self._durations: dict[str, str] = {}
+        self._meta_cache: dict[str, dict[str, str]] = {}
+        self._meta_worker = None
+        self._row_index: dict[str, int] = {}
+        self._syncing_wave = False
+        self._join_order: tuple[str, ...] = tuple(self.settings.get("audio_join_order") or ())
+        self._join_ranges: dict[str, tuple[float, float]] = self._load_join_ranges(
+            self.settings.get("audio_join_ranges", ""))
+        from .thumbnails import ThumbnailLoader
+        self._thumbs = ThumbnailLoader(self, view, "audio", self._thumb_ready)
+        self.destroyed.connect(self._stop_meta_worker)
         self._updating = True
         self._build()
         self._updating = False
@@ -265,8 +277,24 @@ class AudioScreen(QWidget):
         list_head.setFixedHeight(30)
         column.addWidget(list_head)
 
-        self.table = FileTable(self.theme, ("File", "Size", "Duration"), ())
+        self.table = FileTable(
+            self.theme,
+            ("File", "Codec", "Bitrate", "Sample rate", "Channels",
+             "Artist", "Album", "Title", "Year", "Folder", "Modified", "Created",
+             "Size", "Duration"),
+            (),
+            col_widths=(68, 86, 94, 78, 120, 120, 140, 62, 118, 96, 96, 76, 72),
+            default_hidden=("Artist", "Album", "Title", "Year", "Folder", "Modified", "Created"),
+        )
         column.addWidget(self.table, 1)
+
+        from .audio_wave_list import AudioWaveList
+        self.wave_list = AudioWaveList(self.theme, self.view, self)
+        self.wave_list.rangeEdited.connect(self._wave_edited)
+        self.wave_list.rangesEdited.connect(self._wave_ranges_edited)
+        self.wave_list.orderChanged.connect(self._join_order_changed)
+        self.wave_list.setVisible(False)
+        column.addWidget(self.wave_list, 1)
 
         foot = QWidget()
         foot_row = QHBoxLayout(foot)
@@ -288,7 +316,9 @@ class AudioScreen(QWidget):
         self.output_label = label("", size=11.5, mono=True, name="MonoValue",
                                   color=self.theme.text_2)
         foot_row.addWidget(self.output_label)
+        foot.setVisible(False)
         column.addWidget(foot)
+        column.addSpacing(14)
         return canvas
 
     def _inspector(self) -> Inspector:
@@ -387,9 +417,10 @@ class AudioScreen(QWidget):
             value=str(self.settings.get("audio_ranges", "")),
             placeholder="0 - 00:30\n00:30 - 01:00\n01:00 - end")
         self.split_ranges.edit.textChanged.connect(self._changed)
+        self.split_ranges.edit.textChanged.connect(self._split_text_to_wave)
         edit.add(self.split_ranges)
         self.join_note = label(
-            "Joins the selected inputs in filename order, one track per input.",
+            "Drag rows (⋮⋮) to reorder. Drag each waveform's pins to trim before joining.",
             size=10.5, color=self.theme.text_3, wrap=True)
         edit.add(self.join_note)
         self.fade_in = TextField(
@@ -503,11 +534,51 @@ class AudioScreen(QWidget):
     def _rate_mode(self) -> str:
         return RATE_MODES[_clamp(self.rate_mode.current(), 0, len(RATE_MODES) - 1)]
 
+    @staticmethod
+    def _load_join_ranges(text: Any) -> dict[str, tuple[float, float]]:
+        import json
+        if not text or not str(text).strip():
+            return {}
+        try:
+            raw = json.loads(str(text))
+            if not isinstance(raw, dict):
+                return {}
+            return {
+                str(k): (float(v[0]), float(v[1]))
+                for k, v in raw.items()
+                if isinstance(v, (list, tuple)) and len(v) == 2
+            }
+        except (TypeError, ValueError):
+            return {}
+
+    def _ordered_join_paths(self, paths: tuple[str, ...]) -> tuple[str, ...]:
+        if not self._join_order:
+            return paths
+        known = set(paths)
+        ordered = [p for p in self._join_order if p in known]
+        seen = set(ordered)
+        ordered.extend(p for p in paths if p not in seen)
+        return tuple(ordered)
+
+    def _join_ranges_json(self, selected: tuple[str, ...]) -> str:
+        import json
+        if not self._join_ranges:
+            return ""
+        subset = {
+            path: [round(span[0], 6), round(span[1], 6)]
+            for path in selected
+            if (span := self._join_ranges.get(path)) is not None
+        }
+        return json.dumps(subset) if subset else ""
+
     def _paths(self) -> tuple[str, ...]:
         return tuple(self.session.inputs)
 
     def _plan_paths(self) -> tuple[str, ...]:
-        return tuple(path for path in self._paths() if path in self._selected)
+        paths = tuple(path for path in self._paths() if path in self._selected)
+        if self._action() == "join":
+            return self._ordered_join_paths(paths)
+        return paths
 
     def _supported(self, path: str) -> bool:
         return Path(path).suffix.casefold() in AUDIO_SUFFIXES
@@ -537,6 +608,18 @@ class AudioScreen(QWidget):
             "audio_start": self.trim_start.edit.text().strip() or "0",
             "audio_end": self.trim_end.edit.text().strip(),
             "audio_ranges": self.split_ranges.edit.toPlainText().strip(),
+            "audio_join_order": (
+                self._ordered_join_paths(
+                    tuple(p for p in self._paths() if p in self._selected))
+                if self._action() == "join" and len(self._selected) >= 2
+                else ()
+            ),
+            "audio_join_ranges": (
+                self._join_ranges_json(
+                    tuple(p for p in self._paths() if p in self._selected))
+                if self._action() == "join"
+                else ""
+            ),
             "audio_gain": max(-60.0, min(24.0, _number(self.gain.edit.text(), 0.0))),
             "audio_lufs": max(-70.0, min(-5.0, _number(self.lufs.edit.text(), -16.0))),
             "audio_true_peak": max(-9.0, min(0.0,
@@ -717,11 +800,13 @@ class AudioScreen(QWidget):
             self._set_mode_silently(MODES.index("encode"))
 
         mode_locked = action in ("volume", "normalize", "tags")
+        self.mode_select.setVisible(not mode_locked)
         set_available(
             self.mode_select, not mode_locked,
             "Fixed by this task" if mode_locked else "")
         copying = self._mode() == "copy"
 
+        self.track_list.setVisible(self._tracks_mode() == "custom")
         set_available(
             self.track_list, self._tracks_mode() == "custom", "Choose tracks only")
         self.join_note.setVisible(action == "join")
@@ -729,6 +814,7 @@ class AudioScreen(QWidget):
         mp3 = extension == "mp3"
         lossy = extension in LOSSY
         quality_mode = self._rate_mode() == "quality"
+        self.rate_mode.setVisible(not copying and mp3)
         set_available(self.rate_mode, not copying and mp3, "MP3 only")
         if not copying and mp3 and quality_mode:
             self.rate_slot.reveal(self.quality)
@@ -736,26 +822,36 @@ class AudioScreen(QWidget):
             self.rate_slot.reveal(self.bitrate)
         else:
             self.rate_slot.reveal(None)
+        self.rate_slot.setVisible(not copying and lossy)
+        self.quality.setVisible(not copying and mp3 and quality_mode)
         set_available(
             self.quality, not copying and mp3 and quality_mode,
             "VBR quality only" if not copying and mp3 else
             ("Copy keeps the stream" if copying else "MP3 only"))
+        self.bitrate.setVisible(not copying and lossy and (not mp3 or not quality_mode))
         set_available(
             self.bitrate, not copying and lossy and (not mp3 or not quality_mode),
             "Bitrate only" if not copying and lossy else
             ("Copy keeps the stream" if copying else "Lossy formats only"))
+        self.sample_rate.setVisible(not copying)
         set_available(self.sample_rate, not copying, "Copy keeps the stream")
+        self.channels.setVisible(not copying)
         set_available(self.channels, not copying, "Copy keeps the stream")
         self.encoding_group.set_available(not copying, reason="Copy keeps the stream")
         self.copy_note.setVisible(copying)
 
+        self.trim_start.setVisible(action == "trim")
         set_available(self.trim_start, action == "trim", "Trim only")
+        self.trim_end.setVisible(action == "trim")
         set_available(self.trim_end, action == "trim", "Trim only")
+        self.split_ranges.setVisible(action == "split")
         set_available(self.split_ranges, action == "split", "Split only")
         show_fades = not copying and action in ("convert", "trim", "split", "join")
+        self.fade_in.setVisible(show_fades)
         set_available(
             self.fade_in, show_fades,
             "Copy keeps the stream" if copying else "Not used by this task")
+        self.fade_out.setVisible(show_fades)
         set_available(
             self.fade_out, show_fades,
             "Copy keeps the stream" if copying else "Not used by this task")
@@ -765,17 +861,24 @@ class AudioScreen(QWidget):
 
         self.levels_group.set_available(
             action in ("volume", "normalize"), reason="Volume or Normalize only")
+        self.gain.setVisible(action == "volume")
         set_available(self.gain, action == "volume", "Volume only")
+        self.lufs.setVisible(action == "normalize")
         set_available(self.lufs, action == "normalize", "Normalize only")
+        self.true_peak.setVisible(action == "normalize")
         set_available(self.true_peak, action == "normalize", "Normalize only")
 
         self.tags_group.set_available(action == "tags", reason="Tags task only")
         editing_tags = self._choice(self.tag_mode, TAG_MODES) == "edit"
         for field in self.tag_fields.values():
+            field.setVisible(editing_tags)
             set_available(field, editing_tags, "Edit tags only")
         replacing = self._choice(self.cover_mode, COVER_MODES) == "replace"
+        self.cover_path.setVisible(replacing)
         set_available(self.cover_path, replacing, "Replace cover only")
+        self.cover_browse.setVisible(replacing)
         set_available(self.cover_browse, replacing, "Replace cover only")
+        self._sync_waveform()
 
         if hasattr(self, "mode_crumb"):
             self.mode_crumb.setText(ACTION_CRUMBS[ACTIONS.index(action)])
@@ -789,6 +892,8 @@ class AudioScreen(QWidget):
 
     # -- rows ------------------------------------------------------------
     def _refresh(self) -> None:
+        from datetime import datetime
+
         paths = self._paths()
         self._shown = paths
         known = set(paths)
@@ -798,11 +903,17 @@ class AudioScreen(QWidget):
         total = 0
         for path in paths:
             item = Path(path)
+            folder = item.parent.name or str(item.parent)
             try:
-                size = item.stat().st_size
+                info = item.stat()
+                size = info.st_size
+                modified = datetime.fromtimestamp(info.st_mtime).strftime("%Y-%m-%d")
+                created = datetime.fromtimestamp(info.st_ctime).strftime("%Y-%m-%d")
                 exists = True
             except OSError:
                 size = 0
+                modified = "—"
+                created = "—"
                 exists = False
             total += size
             supported = exists and self._supported(path)
@@ -811,17 +922,62 @@ class AudioScreen(QWidget):
             else:
                 issues += 1
             note = "" if supported else ("· missing" if not exists else "· unsupported here")
+            meta = self._meta_cache.get(str(Path(path)), {})
+            duration = meta.get("duration") or self._durations.get(str(Path(path)), "—")
             rows.append(dict(
                 name=item.name or path,
                 extension=(item.suffix.lstrip(".") or "file")[:5],
                 size=readable_size(size) if exists else "—",
-                detail=self._durations.get(str(Path(path)), "—"),
+                detail=duration,
                 selected=path in self._selected,
                 note=note,
                 on_remove=lambda _checked=False, value=path: self.remove(value),
                 on_toggle=lambda value, key=path: self.toggle(key, value),
+                thumbnail=self._thumbs.get(path),
+                extras=(
+                    meta.get("codec", "—"),
+                    meta.get("bitrate", "—"),
+                    meta.get("sample_rate", "—"),
+                    meta.get("channels", "—"),
+                    meta.get("artist", "—"),
+                    meta.get("album", "—"),
+                    meta.get("title", "—"),
+                    meta.get("year", "—"),
+                    folder,
+                    modified,
+                    created,
+                ),
             ))
+        wave_paths = self._ordered_join_paths(paths) if self._action() == "join" else paths
+        wave_items = []
+        for path in wave_paths:
+            row_meta = self._meta_cache.get(str(Path(path)), {})
+            saved_ranges = (
+                [self._join_ranges[path]]
+                if self._action() == "join" and path in self._join_ranges
+                else None
+            )
+            wave_items.append({
+                "path": path,
+                "name": Path(path).name or path,
+                "extension": (Path(path).suffix.lstrip(".") or "file")[:5],
+                "duration": row_meta.get("duration") or self._durations.get(str(Path(path)), "—"),
+                "selected": path in self._selected,
+                "supported": Path(path).is_file() and self._supported(path),
+                "thumbnail": self._thumbs.get(path),
+                "ranges": saved_ranges,
+                "on_remove": lambda value=path: self.remove(value),
+                "on_toggle": lambda value, key=path: self.toggle(key, value),
+            })
+        self._wave_items = wave_items
+        if hasattr(self, "wave_list") and self._action() in ("trim", "split", "join"):
+            self.wave_list.set_mode(self._action())
+            self.wave_list.set_items(wave_items)
+        self._row_index = {path: idx for idx, path in enumerate(paths)}
         self.table.set_rows(rows)
+        live = [p for p in paths if Path(p).is_file() and self._supported(p)]
+        self._thumbs.load(live)
+        self._load_audio_meta(live)
         self.files_chip.set_values(f"{len(paths)} files", readable_size(total))
         self.selected_chip.set_values(num=str(len(self._selected)))
         self.ready_label.setText(str(ready))
@@ -833,6 +989,166 @@ class AudioScreen(QWidget):
         self.separator_label.setVisible(bool(issues))
         self.output_label.setText(self.settings.get("destination") or "Beside each source")
         self._update_summary()
+
+    def _stop_meta_worker(self) -> None:
+        worker = getattr(self, "_meta_worker", None)
+        if worker is not None:
+            self._meta_worker = None
+            try:
+                worker.cancel()
+                worker.wait(500)
+            except RuntimeError:
+                pass
+
+    def _meta_done(self, worker) -> None:
+        if self._meta_worker is worker:
+            self._meta_worker = None
+
+    def _load_audio_meta(self, paths: list[str]) -> None:
+        self._stop_meta_worker()
+        if not self.isVisible():
+            return
+        missing = [p for p in paths if str(Path(p)) not in self._meta_cache]
+        if not missing:
+            return
+        from .thumbnails import AudioMetaWorker
+
+        worker = AudioMetaWorker(missing, self)
+        worker.ready.connect(self._meta_ready)
+        worker.finished.connect(lambda w=worker: self._meta_done(w))
+        self._meta_worker = worker
+        if hasattr(self.view, "track"):
+            self.view.track(worker)
+        worker.start()
+
+    def _meta_ready(self, path: str, meta: dict[str, str]) -> None:
+        from datetime import datetime
+
+        key = str(Path(path))
+        self._meta_cache[key] = meta
+        index = self._row_index.get(path)
+        if index is not None:
+            item = Path(path)
+            folder = item.parent.name or str(item.parent)
+            try:
+                info = item.stat()
+                modified = datetime.fromtimestamp(info.st_mtime).strftime("%Y-%m-%d")
+                created = datetime.fromtimestamp(info.st_ctime).strftime("%Y-%m-%d")
+            except OSError:
+                modified = "—"
+                created = "—"
+            self.table.update_cells(
+                index,
+                extras=(
+                    meta.get("codec", "—"),
+                    meta.get("bitrate", "—"),
+                    meta.get("sample_rate", "—"),
+                    meta.get("channels", "—"),
+                    meta.get("artist", "—"),
+                    meta.get("album", "—"),
+                    meta.get("title", "—"),
+                    meta.get("year", "—"),
+                    folder,
+                    modified,
+                    created,
+                ),
+                detail=meta.get("duration", "—"),
+            )
+
+    def _thumb_ready(self, path: str, pixmap) -> None:
+        index = self._row_index.get(path)
+        if index is not None:
+            self.table.update_thumbnail(index, pixmap)
+        if hasattr(self, "wave_list"):
+            self.wave_list.update_thumbnail(path, pixmap)
+
+    def _wave_edited(self, path: str, start: float, end: float) -> None:
+        from ..waveform_ui import stamp
+        action = self._action()
+        if action == "trim":
+            self.trim_start.edit.setText(stamp(start))
+            self.trim_end.edit.setText(stamp(end))
+        elif action == "join":
+            self._join_ranges[path] = (float(start), float(end))
+            self._changed()
+
+    def _wave_ranges_edited(self, _path: str, ranges: list) -> None:
+        from ..waveform_ui import stamp
+        if self._action() != "split" or self._syncing_wave:
+            return
+        self._syncing_wave = True
+        try:
+            text = "\n".join(f"{stamp(start)} - {stamp(end)}" for start, end in ranges)
+            self.split_ranges.edit.setPlainText(text)
+        finally:
+            self._syncing_wave = False
+
+    def _split_text_to_wave(self, *_args) -> None:
+        if self._updating or self._syncing_wave or self._action() != "split":
+            return
+        if not hasattr(self, "wave_list"):
+            return
+        from ..audio_edit import parse_ranges
+        from ..planning import PlanRequest
+        text = self.split_ranges.edit.toPlainText().strip()
+        if not text:
+            return
+        try:
+            parsed = parse_ranges(PlanRequest("audio", audio_action="split", audio_ranges=text))
+        except ValueError:
+            return
+        self._syncing_wave = True
+        try:
+            for path in self._paths():
+                row = self.wave_list._rows.get(path)
+                if row is None or row.canvas.data is None:
+                    continue
+                duration = float(row.canvas.data.get("duration") or 0)
+                if duration <= 0:
+                    continue
+                spans = [(s, duration if e is None else e) for s, e in parsed]
+                if all(0 <= s < e <= duration + 0.05 for s, e in spans):
+                    self.wave_list.set_row_ranges(path, spans)
+        finally:
+            self._syncing_wave = False
+
+    def _join_order_changed(self, order: list) -> None:
+        self._join_order = tuple(order)
+        self._changed()
+
+    def _sync_waveform(self) -> None:
+        if not hasattr(self, "wave_list"):
+            return
+        action = self._action()
+        use_wave = action in ("trim", "split", "join")
+        self.table.setVisible(not use_wave)
+        self.wave_list.setVisible(use_wave)
+        if use_wave:
+            self.wave_list.set_mode(action)
+            items = getattr(self, "_wave_items", None)
+            if items is not None:
+                if action == "join":
+                    by_path = {item["path"]: item for item in items}
+                    items = [by_path[p] for p in self._ordered_join_paths(tuple(by_path))]
+                self.wave_list.set_items(items)
+            self.wave_list.resume()
+        else:
+            self.wave_list.stop_all()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._thumbs.stop()
+        self._stop_meta_worker()
+        if hasattr(self, "wave_list"):
+            self.wave_list.stop_all()
+        super().hideEvent(event)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._thumbs.resume()
+        if hasattr(self, "_shown"):
+            live = [p for p in self._shown if Path(p).is_file() and self._supported(p)]
+            self._load_audio_meta(live)
+        self._sync_waveform()
 
     def _summary(self) -> tuple[tuple[str, str], ...]:
         count = len(self._selected)
@@ -857,12 +1173,15 @@ class AudioScreen(QWidget):
         channels = str(settings.get("audio_channels", "preserve"))
         if channels != "preserve" and mode != "copy":
             detail += f" · {channels}"
+        dest = str(settings.get("destination") or "").strip() or "Beside each source"
         return (
             (f"{count} file{'s' if count != 1 else ''}", "strong"),
             ("→", "sep"),
             (detail, "normal"),
             ("·", "sep"),
             ("keep originals", "normal"),
+            ("·", "sep"),
+            (f"Output → {dest}", "normal"),
         )
 
     def _estimate(self) -> str:

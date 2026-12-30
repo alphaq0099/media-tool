@@ -76,6 +76,7 @@ class PlanRequest:
     audio_end: str = ""
     audio_ranges: str = ""
     audio_join_order: tuple[str, ...] = ()
+    audio_join_ranges: str = ""
     audio_fade_in: float = 0.0
     audio_fade_out: float = 0.0
     audio_gain: float = 0.0

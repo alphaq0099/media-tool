@@ -744,6 +744,9 @@ class FileRow(QWidget):
         note: str = "",
         on_remove: Callable[[], None] | None = None,
         on_toggle: Callable[[bool], None] | None = None,
+        thumbnail=None,
+        extras: Sequence[str] = (),
+        col_widths: Sequence[int] = (),
     ):
         super().__init__()
         self.setObjectName("FileRow")
@@ -755,12 +758,16 @@ class FileRow(QWidget):
         self._on_toggle = on_toggle
         grid = QGridLayout(self)
         grid.setContentsMargins(12, 0, 12, 0)
-        grid.setSpacing(10)
+        grid.setSpacing(14)
         grid.setColumnMinimumWidth(0, 22)
-        grid.setColumnMinimumWidth(2, 84)
-        grid.setColumnMinimumWidth(3, 96)
-        grid.setColumnMinimumWidth(4, 26)
         grid.setColumnStretch(1, 1)
+        widths = list(col_widths) if col_widths else [84, 96]
+        self._grid = grid
+        self._widths = widths
+        for idx, width in enumerate(widths):
+            grid.setColumnMinimumWidth(2 + idx, width)
+        remove_col = 2 + len(extras) + 2
+        grid.setColumnMinimumWidth(remove_col, 34)
 
         self.check = CheckBox(theme, selected)
         grid.addWidget(self.check, 0, 0,
@@ -778,10 +785,21 @@ class FileRow(QWidget):
             color=theme.text_2,
             align=Qt.AlignmentFlag.AlignCenter,
         )
-        badge.setMinimumWidth(22)
-        badge.setFixedHeight(22)
+        badge.setFixedSize(56, 38)
         badge.setContentsMargins(3, 0, 3, 0)
+        self._badge = badge
+        self._thumb = QLabel()
+        self._thumb.setFixedSize(56, 38)
+        self._thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._thumb.setStyleSheet(
+            f"background: {theme.surface_2}; border: 1px solid {theme.border}; "
+            f"border-radius: 6px;"
+        )
+        self._thumb.setVisible(False)
         identity.addWidget(badge)
+        identity.addWidget(self._thumb)
+        if thumbnail is not None:
+            self.set_thumbnail(thumbnail)
         name_row = QHBoxLayout()
         name_row.setContentsMargins(0, 0, 0, 0)
         name_row.setSpacing(6)
@@ -792,24 +810,110 @@ class FileRow(QWidget):
         identity.addLayout(name_row, 1)
         grid.addLayout(identity, 0, 1)
 
-        grid.addWidget(
-            label(size, size=11.5, mono=True, name="Cell", color=theme.text_3,
-                  align=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
-            0, 2,
+        self._extra_labels: list[QLabel] = []
+        for idx, text in enumerate(extras):
+            lbl = label(
+                text, size=11.5, mono=True, name="Cell", color=theme.text,
+                align=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+            )
+            lbl.setStyleSheet(
+                f"QLabel {{ border-top: none; border-right: none; border-bottom: none; "
+                f"border-left: 1px solid {theme.border_2}; padding-left: 6px; }}"
+            )
+            if idx < len(widths):
+                lbl.setFixedWidth(widths[idx])
+            self._extra_labels.append(lbl)
+            grid.addWidget(lbl, 0, 2 + idx)
+        size_col = 2 + len(extras)
+        self._size_label = label(
+            size, size=11.5, mono=True, name="Cell", color=theme.text,
+            align=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
         )
-        grid.addWidget(
-            label(detail, size=11.5, mono=True, name="Cell", color=theme.text_3,
-                  align=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
-            0, 3,
+        self._size_label.setStyleSheet(
+            f"QLabel {{ border-top: none; border-right: none; border-bottom: none; "
+            f"border-left: 1px solid {theme.border_2}; padding-left: 6px; }}"
         )
+        if len(extras) < len(widths):
+            self._size_label.setFixedWidth(widths[len(extras)])
+        grid.addWidget(self._size_label, 0, size_col)
+        self._detail_label = label(
+            detail, size=11.5, mono=True, name="Cell", color=theme.text,
+            align=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+        )
+        self._detail_label.setStyleSheet(
+            f"QLabel {{ border-top: none; border-right: none; border-bottom: none; "
+            f"border-left: 1px solid {theme.border_2}; padding-left: 6px; }}"
+        )
+        if len(extras) + 1 < len(widths):
+            self._detail_label.setFixedWidth(widths[len(extras) + 1])
+        grid.addWidget(self._detail_label, 0, size_col + 1)
         # A row without a remove handler (a folder parent, not an input) must
         # not show an inert X on hover.
         self._remove = None
         if on_remove is not None:
-            self._remove = IconButton(theme, "x", size=14, box=22)
-            self._remove.setVisible(False)
+            self._remove = IconButton(theme, "x", size=14, box=22, tooltip="Remove")
             self._remove.clicked.connect(on_remove)
-            grid.addWidget(self._remove, 0, 4, Qt.AlignmentFlag.AlignCenter)
+            remove_wrap = QWidget()
+            remove_wrap.setObjectName("RemoveCell")
+            remove_wrap.setFixedWidth(34)
+            remove_wrap.setStyleSheet(
+                f"QWidget#RemoveCell {{ border-left: 1px solid {theme.border_2}; }}"
+            )
+            rw_layout = QHBoxLayout(remove_wrap)
+            rw_layout.setContentsMargins(8, 0, 0, 0)
+            rw_layout.setSpacing(0)
+            rw_layout.addWidget(self._remove, 0, Qt.AlignmentFlag.AlignCenter)
+            grid.addWidget(remove_wrap, 0, size_col + 2, Qt.AlignmentFlag.AlignVCenter)
+
+    def set_cells(self, *, extras: Sequence[str] | None = None,
+                  detail: str | None = None) -> None:
+        if extras is not None:
+            for lbl, text in zip(self._extra_labels, extras):
+                lbl.setText(text)
+        if detail is not None:
+            self._detail_label.setText(detail)
+
+    def set_hidden_columns(self, hidden: set[int]) -> None:
+        """Hide or show metadata columns by 1-based column position (after FILE)."""
+        cells = [*self._extra_labels, self._size_label, self._detail_label]
+        for idx, lbl in enumerate(cells):
+            pos = idx + 1  # matches FileTable.columns index
+            visible = pos not in hidden
+            lbl.setVisible(visible)
+            width = self._widths[idx] if idx < len(self._widths) else 0
+            self._grid.setColumnMinimumWidth(2 + idx, width if visible else 0)
+
+    def apply_column_layout(self, order: Sequence[int], widths: Sequence[int],
+                            hidden: set[int]) -> None:
+        """Place metadata cells in ``order`` with exact ``widths`` and visibility."""
+        cells = [*self._extra_labels, self._size_label, self._detail_label]
+        for slot, pos in enumerate(order):
+            idx = pos - 1
+            if not 0 <= idx < len(cells):
+                continue
+            lbl = cells[idx]
+            visible = pos not in hidden
+            width = widths[idx] if idx < len(widths) else 84
+            lbl.setFixedWidth(width)
+            lbl.setVisible(visible)
+            self._grid.addWidget(lbl, 0, 2 + slot)
+            self._grid.setColumnMinimumWidth(2 + slot, width if visible else 0)
+
+    def set_thumbnail(self, pixmap) -> None:
+        if pixmap is None or pixmap.isNull():
+            self._thumb.setVisible(False)
+            self._badge.setVisible(True)
+            self.setFixedHeight(SIZES["row"])
+            return
+        scaled = pixmap.scaled(
+            52, 34,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        self._thumb.setPixmap(scaled)
+        self._badge.setVisible(False)
+        self._thumb.setVisible(True)
+        self.setFixedHeight(50)
 
     def set_selected(self, selected: bool) -> None:
         self._selected = bool(selected)
@@ -826,12 +930,10 @@ class FileRow(QWidget):
             self.toggled.emit(self._selected)
 
     def enterEvent(self, event) -> None:  # noqa: N802
-        if self._remove is not None:
-            self._remove.setVisible(True)
+        super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:  # noqa: N802
-        if self._remove is not None:
-            self._remove.setVisible(False)
+        super().leaveEvent(event)
 
 
 class FileTable(QFrame):
@@ -842,11 +944,25 @@ class FileTable(QFrame):
         rows: Sequence[dict],
         *,
         padding: int = 0,
+        col_widths: Sequence[int] = (),
+        default_hidden: Sequence[str] = (),
     ):
         super().__init__()
         self.theme = theme
         self.columns = tuple(columns)
+        self._col_widths = tuple(col_widths)
+        self._default_hidden_names = tuple(default_hidden)
         self._rows: list[FileRow] = []
+        self._settings_key = "table_columns/" + "_".join(
+            c.strip().lower().replace(" ", "_").replace("/", "_") for c in self.columns
+        )
+        self._widths = self._load_widths(list(col_widths) if col_widths else [84, 96])
+        self._order: list[int] = self._load_order()
+        self._hidden_columns: set[int] = self._load_hidden_columns()
+        self._drag_col: int | None = None
+        self._resize_col: int | None = None
+        self._resize_start_x = 0
+        self._resize_start_w = 0
         self.setObjectName("TableCard")
         column = QVBoxLayout(self)
         column.setContentsMargins(padding, padding, padding, padding)
@@ -855,33 +971,60 @@ class FileTable(QFrame):
         header = QWidget()
         header.setObjectName("TableHeader")
         header.setFixedHeight(SIZES["table_header"])
+        header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        header.customContextMenuRequested.connect(self._show_column_menu)
+        self._header = header
         head = QGridLayout(header)
+        self._head_grid = head
         head.setContentsMargins(12, 0, 12, 0)
-        head.setSpacing(10)
-        head.setColumnMinimumWidth(0, 32)
-        head.setColumnMinimumWidth(2, 84)
-        head.setColumnMinimumWidth(3, 96)
-        head.setColumnMinimumWidth(4, 26)
+        head.setSpacing(14)
+        head.setColumnMinimumWidth(0, 22)
         head.setColumnStretch(1, 1)
+        widths = self._widths
+        self._header_labels: list[QLabel] = []
+        for idx, width in enumerate(widths):
+            head.setColumnMinimumWidth(2 + idx, width)
+        head.setColumnMinimumWidth(1 + len(columns), 34)
+        self._header_check = CheckBox(theme, False)
+        self._header_check.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._header_check.setToolTip("Select or deselect all")
+        self._header_check.mouseReleaseEvent = self._toggle_all_event
+        head.addWidget(self._header_check, 0, 0,
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        action_hdr = label("", size=10.5, weight=700, name="HeaderCell", color=theme.text_3)
+        action_hdr.setFixedWidth(34)
+        action_hdr.setStyleSheet(
+            f"QLabel {{ border-top: none; border-right: none; border-bottom: none; "
+            f"border-left: 1px solid {theme.border_2}; }}"
+        )
+        head.addWidget(action_hdr, 0, 1 + len(columns), Qt.AlignmentFlag.AlignVCenter)
         for position, text in enumerate(columns):
             alignment = (
                 Qt.AlignmentFlag.AlignLeft
                 if position == 0
                 else Qt.AlignmentFlag.AlignRight
             )
-            head.addWidget(
-                label(
-                    text.upper(),
-                    size=10.5,
-                    weight=700,
-                    name="HeaderCell",
-                    color=theme.text_3,
-                    spacing=0.5,
-                    align=alignment | Qt.AlignmentFlag.AlignVCenter,
-                ),
-                0,
-                1 + position,
+            hdr = label(
+                text.upper(),
+                size=10.5,
+                weight=700,
+                name="HeaderCell",
+                color=theme.text_3,
+                spacing=0.5,
+                align=alignment | Qt.AlignmentFlag.AlignVCenter,
             )
+            if position > 0 and (position - 1) < len(widths):
+                hdr.setFixedWidth(widths[position - 1])
+                hdr.setStyleSheet(
+                    f"QLabel {{ border-top: none; border-right: none; border-bottom: none; "
+                    f"border-left: 1px solid {theme.border_2}; padding-left: 6px; }}"
+                )
+                hdr.setMouseTracking(True)
+                hdr.setProperty("col_pos", position)
+                hdr.installEventFilter(self)
+            head.addWidget(hdr, 0, 1 + position)
+            self._header_labels.append(hdr)
+        self._apply_hidden_columns()
         column.addWidget(header)
 
         scroll = QScrollArea()
@@ -909,10 +1052,217 @@ class FileTable(QFrame):
         self._rows = []
         position = 0
         for row in rows:
-            widget = FileRow(self.theme, **row)
+            kwargs = dict(row)
+            if self._col_widths and "col_widths" not in kwargs:
+                kwargs["col_widths"] = self._col_widths
+            widget = FileRow(self.theme, **kwargs)
+            widget.apply_column_layout(self._order, self._widths, self._hidden_columns)
+            widget.toggled.connect(lambda _checked: self._sync_header_check())
             self.body_column.insertWidget(position, widget)
             position += 1
             self._rows.append(widget)
+        self._sync_header_check()
+
+    def _load_widths(self, defaults: list[int]) -> list[int]:
+        from PySide6.QtCore import QSettings
+
+        raw = QSettings("MediaTool", "MediaTool").value(
+            self._settings_key + "/widths", [], type=list)
+        if len(raw) == len(defaults):
+            try:
+                return [max(44, int(v)) for v in raw]
+            except (TypeError, ValueError):
+                pass
+        return list(defaults)
+
+    def _load_order(self) -> list[int]:
+        from PySide6.QtCore import QSettings
+
+        expected = list(range(1, len(self.columns)))
+        raw = QSettings("MediaTool", "MediaTool").value(
+            self._settings_key + "/order", [], type=list)
+        try:
+            parsed = [int(v) for v in raw]
+        except (TypeError, ValueError):
+            return expected
+        if sorted(parsed) == expected:
+            return parsed
+        return expected
+
+    def _load_hidden_columns(self) -> set[int]:
+        from PySide6.QtCore import QSettings
+
+        store = QSettings("MediaTool", "MediaTool")
+        if not store.contains(self._settings_key):
+            names = {n.casefold() for n in self._default_hidden_names}
+            return {pos for pos, col in enumerate(self.columns)
+                    if pos > 0 and col.casefold() in names}
+        raw = store.value(self._settings_key, [], type=list)
+        hidden: set[int] = set()
+        for item in raw:
+            try:
+                pos = int(item)
+            except (TypeError, ValueError):
+                continue
+            if 1 <= pos < len(self.columns):
+                hidden.add(pos)
+        return hidden
+
+    def _save_column_layout(self) -> None:
+        from PySide6.QtCore import QSettings
+
+        store = QSettings("MediaTool", "MediaTool")
+        store.setValue(self._settings_key + "/widths", list(self._widths))
+        store.setValue(self._settings_key + "/order", list(self._order))
+
+    def _save_hidden_columns(self) -> None:
+        from PySide6.QtCore import QSettings
+
+        QSettings("MediaTool", "MediaTool").setValue(
+            self._settings_key, sorted(self._hidden_columns))
+
+    def _apply_hidden_columns(self) -> None:
+        for slot, pos in enumerate(self._order):
+            hdr = self._header_labels[pos]
+            idx = pos - 1
+            visible = pos not in self._hidden_columns
+            width = self._widths[idx] if idx < len(self._widths) else 84
+            hdr.setFixedWidth(width)
+            hdr.setVisible(visible)
+            self._head_grid.addWidget(hdr, 0, 2 + slot)
+            self._head_grid.setColumnMinimumWidth(2 + slot, width if visible else 0)
+        for row in self._rows:
+            row.apply_column_layout(self._order, self._widths, self._hidden_columns)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        pos = watched.property("col_pos")
+        if pos is None:
+            return super().eventFilter(watched, event)
+        pos = int(pos)
+        etype = event.type()
+        if etype == QEvent.Type.MouseMove:
+            if self._resize_col is not None:
+                delta = int(event.globalPosition().x()) - self._resize_start_x
+                idx = self._resize_col - 1
+                self._widths[idx] = max(44, self._resize_start_w + delta)
+                self._apply_hidden_columns()
+                return True
+            if self._drag_col is not None:
+                global_x = event.globalPosition().x()
+                for target_pos in self._order:
+                    if target_pos == self._drag_col or target_pos in self._hidden_columns:
+                        continue
+                    target_hdr = self._header_labels[target_pos]
+                    rect = target_hdr.rect()
+                    center = target_hdr.mapToGlobal(rect.center()).x()
+                    if abs(global_x - center) < rect.width() * 0.45:
+                        a = self._order.index(self._drag_col)
+                        b = self._order.index(target_pos)
+                        self._order[a], self._order[b] = self._order[b], self._order[a]
+                        self._apply_hidden_columns()
+                        break
+                return True
+            if event.position().x() <= 7:
+                watched.setCursor(Qt.CursorShape.SplitHCursor)
+            else:
+                watched.setCursor(Qt.CursorShape.OpenHandCursor)
+        elif etype == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+            if event.position().x() <= 7:
+                self._resize_col = pos
+                self._resize_start_x = int(event.globalPosition().x())
+                self._resize_start_w = self._widths[pos - 1]
+                return True
+            self._drag_col = pos
+            watched.setCursor(Qt.CursorShape.ClosedHandCursor)
+            return True
+        elif etype == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
+            if self._resize_col is not None or self._drag_col is not None:
+                self._resize_col = None
+                self._drag_col = None
+                watched.setCursor(Qt.CursorShape.OpenHandCursor)
+                self._save_column_layout()
+                return True
+        return super().eventFilter(watched, event)
+
+    def _toggle_column(self, pos: int, visible: bool) -> None:
+        if pos <= 0 or pos >= len(self.columns):
+            return
+        if visible:
+            self._hidden_columns.discard(pos)
+        else:
+            self._hidden_columns.add(pos)
+        self._save_hidden_columns()
+        self._apply_hidden_columns()
+
+    def _show_all_columns(self) -> None:
+        self._hidden_columns.clear()
+        self._save_hidden_columns()
+        self._apply_hidden_columns()
+
+    def _show_column_menu(self, point: QPoint) -> None:
+        from PySide6.QtWidgets import QMenu, QWidgetAction
+
+        if len(self.columns) <= 1:
+            return
+        menu = QMenu(self._header)
+        menu.setStyleSheet(
+            f"QMenu {{ background: {self.theme.surface_2}; "
+            f"border: 1px solid {self.theme.border_2}; border-radius: 8px; "
+            f"padding: 6px; color: {self.theme.text}; }}"
+        )
+        for pos in range(1, len(self.columns)):
+            checked = pos not in self._hidden_columns
+            row = QWidget()
+            row.setObjectName("MenuCheckRow")
+            row.setCursor(Qt.CursorShape.PointingHandCursor)
+            row.setStyleSheet(
+                f"QWidget#MenuCheckRow {{ background: transparent; border-radius: 5px; }}"
+                f"QWidget#MenuCheckRow:hover {{ background: {self.theme.accent_soft}; }}"
+            )
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(8, 5, 14, 5)
+            row_layout.setSpacing(8)
+            box = CheckBox(self.theme, checked)
+            text = label(self.columns[pos], size=12, color=self.theme.text)
+            row_layout.addWidget(box)
+            row_layout.addWidget(text)
+            row_layout.addStretch(1)
+
+            def _toggle(_event, index=pos, widget=box, state={"on": checked}) -> None:
+                state["on"] = not state["on"]
+                widget.setChecked(state["on"])
+                self._toggle_column(index, state["on"])
+
+            row.mouseReleaseEvent = _toggle
+            action = QWidgetAction(menu)
+            action.setDefaultWidget(row)
+            menu.addAction(action)
+        menu.exec(self._header.mapToGlobal(point))
+
+    def _sync_header_check(self) -> None:
+        all_checked = bool(self._rows) and all(r._selected for r in self._rows)
+        self._header_check.setChecked(all_checked)
+
+    def _toggle_all_event(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton or not self._rows:
+            return
+        target = not all(r._selected for r in self._rows)
+        for row in self._rows:
+            if row._selected != target:
+                row.set_selected(target)
+                if row._on_toggle is not None:
+                    row._on_toggle(target)
+                row.toggled.emit(target)
+        self._sync_header_check()
+
+    def update_thumbnail(self, index: int, pixmap) -> None:
+        if 0 <= index < len(self._rows):
+            self._rows[index].set_thumbnail(pixmap)
+
+    def update_cells(self, index: int, *, extras: Sequence[str] | None = None,
+                     detail: str | None = None) -> None:
+        if 0 <= index < len(self._rows):
+            self._rows[index].set_cells(extras=extras, detail=detail)
 
 
 # --------------------------------------------------------------------------- inspector

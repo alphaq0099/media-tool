@@ -40,6 +40,7 @@ from ..design.primitives import (
     Button,
     Chip,
     IconButton,
+    RangeField,
     SelectField,
     SwitchRow,
     TextAreaField,
@@ -92,33 +93,40 @@ DEFAULTS: dict[str, Any] = {
     "keep_originals": True,
 }
 
-TASKS = ("merge", "split", "extract", "reorder", "remove", "rotate",
-         "images_pdf", "render", "text", "optimize", "metadata", "protect",
+TASKS = ("render", "images_pdf",
+         "merge", "split", "extract", "reorder", "remove", "rotate",
+         "optimize", "metadata", "protect",
+         "text",
          "ocr", "office")
 TASK_LABELS = (
+    "PDF to images",
+    "Images to PDF",
     "Merge PDFs",
     "Split a PDF",
     "Extract pages",
     "Reorder pages",
     "Remove pages",
     "Rotate pages",
-    "Images to PDF",
-    "PDF to images",
-    "Extract text",
     "Optimize PDF",
     "Edit metadata",
     "Password / protect",
+    "Extract text",
     "OCR to searchable PDF",
     "Office to PDF",
 )
 TASK_CRUMBS = (
-    "Merge", "Split", "Extract", "Reorder", "Remove", "Rotate", "Images to PDF",
-    "PDF to images", "Extract text", "Optimize", "Metadata", "Protect", "OCR",
-    "Office to PDF",
+    "PDF to images", "Images to PDF",
+    "Merge", "Split", "Extract", "Reorder", "Remove", "Rotate",
+    "Optimize", "Metadata", "Protect",
+    "Extract text",
+    "OCR", "Office to PDF",
 )
 TASK_VERBS = (
-    "merge", "split", "extract", "reorder", "remove", "rotate", "PDF", "render",
-    "text", "optimize", "metadata", "protect", "OCR", "convert",
+    "render", "PDF",
+    "merge", "split", "extract", "reorder", "remove", "rotate",
+    "optimize", "metadata", "protect",
+    "text",
+    "OCR", "convert",
 )
 TASK_INDEX = {task: index for index, task in enumerate(TASKS)}
 
@@ -198,6 +206,15 @@ class DocumentsScreen(QWidget):
             selected = set(self.session.inputs)
         self._selected = selected
         self._pages: dict[str, str] = {}
+        self._meta_cache: dict[str, dict[str, str]] = {}
+        self._meta_worker = None
+        self._row_index: dict[str, int] = {}
+        self._doc_order: tuple[str, ...] = ()
+        self._active_pdf: str = ""
+        self._syncing_pages = False
+        from .thumbnails import ThumbnailLoader
+        self._thumbs = ThumbnailLoader(self, view, "document", self._thumb_ready)
+        self.destroyed.connect(self._stop_meta_worker)
         self._secret_tokens = {
             "input": str(self.settings.get("document_input_secret", "")),
             "output": str(self.settings.get("document_output_secret", "")),
@@ -303,8 +320,31 @@ class DocumentsScreen(QWidget):
         list_head.setFixedHeight(30)
         column.addWidget(list_head)
 
-        self.table = FileTable(self.theme, ("File", "Size", "Pages"), ())
+        self.table = FileTable(
+            self.theme,
+            ("File", "Type", "Page size", "Encrypted",
+             "Title", "Author", "Subject", "PDF version", "Folder", "Modified", "Created",
+             "Size", "Pages"),
+            (),
+            col_widths=(62, 92, 82, 130, 118, 120, 88, 118, 96, 96, 76, 62),
+            default_hidden=("Title", "Author", "Subject", "PDF version", "Folder", "Modified", "Created"),
+        )
         column.addWidget(self.table, 1)
+
+        from .pdf_page_grid import FileOrderList, PdfPageGrid
+        self.page_grid = PdfPageGrid(self.theme, self)
+        self.page_grid.pagesChanged.connect(self._grid_pages_changed)
+        self.page_grid.rangesChanged.connect(self._grid_ranges_changed)
+        self.page_grid.rotationChanged.connect(self._grid_rotation_changed)
+        self.page_grid.activeFileChanged.connect(self._grid_active_changed)
+        self.page_grid.removeFileRequested.connect(self.remove)
+        self.page_grid.setVisible(False)
+        column.addWidget(self.page_grid, 1)
+
+        self.order_list = FileOrderList(self.theme, self)
+        self.order_list.orderChanged.connect(self._doc_order_changed)
+        self.order_list.setVisible(False)
+        column.addWidget(self.order_list, 1)
 
         foot = QWidget()
         foot_row = QHBoxLayout(foot)
@@ -326,7 +366,9 @@ class DocumentsScreen(QWidget):
         self.output_label = label("", size=11.5, mono=True, name="MonoValue",
                                   color=self.theme.text_2)
         foot_row.addWidget(self.output_label)
+        foot.setVisible(False)
         column.addWidget(foot)
+        column.addSpacing(14)
         return canvas
 
     def _inspector(self) -> Inspector:
@@ -393,11 +435,11 @@ class DocumentsScreen(QWidget):
         self.dpi.edit.textChanged.connect(self._changed)
         pages.add(self.dpi)
 
-        self.quality = TextField(
-            self.theme, "JPEG quality",
-            value=f"{_whole(str(self.settings.get('document_quality', 85)), 85):g}",
-            mono=True, suffix="%")
-        self.quality.edit.textChanged.connect(self._changed)
+        q_val = _clamp(_whole(str(self.settings.get("document_quality", 85)), 85), 1, 100)
+        self.quality = RangeField(
+            self.theme, "JPEG quality", hint=f"{q_val}%",
+            minimum=1, maximum=100, value=q_val)
+        self.quality.slider.valueChanged.connect(self._quality_changed)
         pages.add(self.quality)
 
         paper = str(self.settings.get("document_paper", "a4"))
@@ -552,11 +594,27 @@ class DocumentsScreen(QWidget):
             _clamp(self.format_select.select.currentIndex(), 0,
                    len(self._format_options) - 1)]
 
+    def _ordered_doc_paths(self, paths: tuple[str, ...]) -> tuple[str, ...]:
+        if not self._doc_order:
+            return paths
+        known = set(paths)
+        ordered = [p for p in self._doc_order if p in known]
+        seen = set(ordered)
+        ordered.extend(p for p in paths if p not in seen)
+        return tuple(ordered)
+
     def _paths(self) -> tuple[str, ...]:
         return tuple(self.session.inputs)
 
     def _plan_paths(self) -> tuple[str, ...]:
-        return tuple(path for path in self._paths() if path in self._selected)
+        paths = tuple(path for path in self._paths() if path in self._selected)
+        task = self._action()
+        if task in ("render", "split", "extract", "reorder", "remove", "rotate"):
+            if self._active_pdf and self._active_pdf in self._paths():
+                return (self._active_pdf,)
+        if task in ("merge", "images_pdf"):
+            return self._ordered_doc_paths(paths)
+        return paths
 
     def _supported(self, path: str) -> bool:
         suffix = Path(path).suffix.casefold()
@@ -594,7 +652,7 @@ class DocumentsScreen(QWidget):
             "document_ranges": self.ranges.edit.toPlainText().strip(),
             "document_rotation": rotation,
             "document_dpi": _clamp(_whole(self.dpi.edit.text(), 150), 36, 600),
-            "document_quality": _clamp(_whole(self.quality.edit.text(), 85), 1, 100),
+            "document_quality": _clamp(int(self.quality.slider.value()), 1, 100),
             "document_paper": self._choice(self.paper, PAPERS),
             "document_margin": max(0.0, min(50.0, _number(self.margin.edit.text(), 10.0))),
             "document_metadata_mode": self._choice(self.metadata_mode, METADATA_MODES),
@@ -804,6 +862,10 @@ class DocumentsScreen(QWidget):
             self._sync_controls()
             self._changed()
 
+    def _quality_changed(self, value: int) -> None:
+        self.quality.set_hint(f"{int(value)}%")
+        self._changed()
+
     def _compress_changed(self, *_args) -> None:
         if self._updating:
             return
@@ -847,28 +909,39 @@ class DocumentsScreen(QWidget):
             "margin": "Images to PDF only",
         }
         for name, visible in page_visible.items():
-            set_available(getattr(self, name), visible, reasons[name])
-        # Pages collapses to its header only when the task reads none of it
-        # (Office keeps the document as-is). Otherwise the header stays.
-        self.pages_group.set_available(
-            any(page_visible.values()), reason="Not used by this task")
+            widget = getattr(self, name)
+            widget.setVisible(visible)
+            set_available(widget, visible, reasons[name])
+        # Hide groups that the current task does not use instead of leaving
+        # collapsed/disabled headers behind.
+        pages_visible = any(page_visible.values())
+        self.pages_group.set_available(pages_visible, reason="Not used by this task")
+        self.pages_group.setVisible(pages_visible)
 
         metadata_visible = task in ("metadata", "optimize", "protect")
         self.metadata_group.set_available(
             metadata_visible, reason="Metadata, Optimize or Protect only")
+        self.metadata_group.setVisible(metadata_visible)
         editing = self._choice(self.metadata_mode, METADATA_MODES) == "edit"
         for field in self.metadata_fields.values():
+            field.setVisible(editing)
             set_available(field, editing, "Edit fields only")
 
+        security_visible = task not in ("images_pdf", "office")
         self.security_group.set_available(
-            task not in ("images_pdf", "office"),
+            security_visible,
             reason="Images to PDF or Office keeps the input as-is")
+        self.security_group.setVisible(security_visible)
         protecting = self._choice(self.protection, PROTECTIONS)
+        self.protection.setVisible(task == "protect")
         set_available(self.protection, task == "protect", "Protect only")
         setting_password = task == "protect" and protecting == "set"
         showing = self.show_password.switch.isChecked()
+        self.output_password.setVisible(setting_password)
         set_available(self.output_password, setting_password, "Set protection first")
+        self.show_password.setVisible(setting_password)
         set_available(self.show_password, setting_password, "Set protection first")
+        self.confirm.setVisible(setting_password and not showing)
         set_available(
             self.confirm, setting_password and not showing,
             "Set protection first")
@@ -876,21 +949,29 @@ class DocumentsScreen(QWidget):
         self.password_note.setText(problem)
         self.password_note.setVisible(bool(problem))
 
-        self.optimize_group.set_available(
-            task == "optimize", reason="Optimize only")
+        optimize_visible = task == "optimize"
+        self.optimize_group.set_available(optimize_visible, reason="Optimize only")
+        self.optimize_group.setVisible(optimize_visible)
+        self.image_dpi.setVisible(downsample)
         set_available(self.image_dpi, downsample, "Downsampling only")
 
-        self.ocr_group.set_available(task == "ocr", reason="OCR only")
+        ocr_visible = task == "ocr"
+        self.ocr_group.set_available(ocr_visible, reason="OCR only")
+        self.ocr_group.setVisible(ocr_visible)
         self.office_note.setVisible(task == "office")
 
         self.mode_crumb.setText(TASK_CRUMBS[TASK_INDEX[task]])
         self.mode_chip.set_values(
             f"{EXT_LABELS[extension]} · {TASK_CRUMBS[TASK_INDEX[task]]}")
         self.runbar.primary.setText(f"Start {TASK_VERBS[TASK_INDEX[task]]}")
+        if hasattr(self, "page_grid"):
+            self._sync_canvas_view()
         self._sync_summaries()
 
     # -- rows ------------------------------------------------------------
     def _refresh(self) -> None:
+        from datetime import datetime
+
         paths = self._paths()
         self._shown = paths
         known = set(paths)
@@ -901,11 +982,17 @@ class DocumentsScreen(QWidget):
         requirement = self._requirement(self._action())
         for path in paths:
             item = Path(path)
+            folder = item.parent.name or str(item.parent)
             try:
-                size = item.stat().st_size
+                info = item.stat()
+                size = info.st_size
+                modified = datetime.fromtimestamp(info.st_mtime).strftime("%Y-%m-%d")
+                created = datetime.fromtimestamp(info.st_ctime).strftime("%Y-%m-%d")
                 exists = True
             except OSError:
                 size = 0
+                modified = "—"
+                created = "—"
                 exists = False
             total += size
             supported = exists and self._supported(path)
@@ -915,17 +1002,37 @@ class DocumentsScreen(QWidget):
                 issues += 1
             note = "" if supported else (
                 "· missing" if not exists else f"· needs {requirement}")
+            meta = self._meta_cache.get(str(Path(path)), {})
+            pages = meta.get("pages") or self._pages.get(str(Path(path)), "—")
             rows.append(dict(
                 name=item.name or path,
                 extension=(item.suffix.lstrip(".") or "file")[:5],
                 size=readable_size(size) if exists else "—",
-                detail=self._pages.get(str(Path(path)), "—"),
+                detail=pages,
                 selected=path in self._selected,
                 note=note,
                 on_remove=lambda _checked=False, value=path: self.remove(value),
                 on_toggle=lambda value, key=path: self.toggle(key, value),
+                thumbnail=self._thumbs.get(path),
+                extras=(
+                    meta.get("type", (item.suffix.lstrip(".") or "—").upper()),
+                    meta.get("page_size", "—"),
+                    meta.get("encrypted", "—"),
+                    meta.get("title", "—"),
+                    meta.get("author", "—"),
+                    meta.get("subject", "—"),
+                    meta.get("version", "—"),
+                    folder,
+                    modified,
+                    created,
+                ),
             ))
+        self._row_index = {path: idx for idx, path in enumerate(paths)}
         self.table.set_rows(rows)
+        self._sync_canvas_view(paths)
+        live = [p for p in paths if Path(p).is_file() and self._supported(p)]
+        self._thumbs.load(live)
+        self._load_doc_meta(live)
         self.files_chip.set_values(f"{len(paths)} files", readable_size(total))
         self.selected_chip.set_values(num=str(len(self._selected)))
         self.ready_label.setText(str(ready))
@@ -938,8 +1045,171 @@ class DocumentsScreen(QWidget):
         self.output_label.setText(self.settings.get("destination") or "Beside each source")
         self._update_summary()
 
+    def _stop_meta_worker(self) -> None:
+        worker = getattr(self, "_meta_worker", None)
+        if worker is not None:
+            self._meta_worker = None
+            try:
+                worker.cancel()
+                worker.wait(500)
+            except RuntimeError:
+                pass
+
+    def _meta_done(self, worker) -> None:
+        if self._meta_worker is worker:
+            self._meta_worker = None
+
+    def _load_doc_meta(self, paths: list[str]) -> None:
+        self._stop_meta_worker()
+        if not self.isVisible():
+            return
+        missing = [p for p in paths if str(Path(p)) not in self._meta_cache]
+        if not missing:
+            return
+        from .thumbnails import DocumentMetaWorker
+
+        worker = DocumentMetaWorker(missing, self)
+        worker.ready.connect(self._meta_ready)
+        worker.finished.connect(lambda w=worker: self._meta_done(w))
+        self._meta_worker = worker
+        if hasattr(self.view, "track"):
+            self.view.track(worker)
+        worker.start()
+
+    def _meta_ready(self, path: str, meta: dict[str, str]) -> None:
+        from datetime import datetime
+
+        key = str(Path(path))
+        self._meta_cache[key] = meta
+        index = self._row_index.get(path)
+        if index is not None:
+            item = Path(path)
+            folder = item.parent.name or str(item.parent)
+            try:
+                info = item.stat()
+                modified = datetime.fromtimestamp(info.st_mtime).strftime("%Y-%m-%d")
+                created = datetime.fromtimestamp(info.st_ctime).strftime("%Y-%m-%d")
+            except OSError:
+                modified = "—"
+                created = "—"
+            self.table.update_cells(
+                index,
+                extras=(
+                    meta.get("type", (item.suffix.lstrip(".") or "—").upper()),
+                    meta.get("page_size", "—"),
+                    meta.get("encrypted", "—"),
+                    meta.get("title", "—"),
+                    meta.get("author", "—"),
+                    meta.get("subject", "—"),
+                    meta.get("version", "—"),
+                    folder,
+                    modified,
+                    created,
+                ),
+                detail=meta.get("pages", "—"),
+            )
+
+    def _thumb_ready(self, path: str, pixmap) -> None:
+        index = self._row_index.get(path)
+        if index is not None:
+            self.table.update_thumbnail(index, pixmap)
+
+    def _grid_pages_changed(self, text: str) -> None:
+        if self._syncing_pages:
+            return
+        self._syncing_pages = True
+        try:
+            self.pages.edit.setText(text)
+        finally:
+            self._syncing_pages = False
+
+    def _grid_ranges_changed(self, text: str) -> None:
+        if self._syncing_pages:
+            return
+        self._syncing_pages = True
+        try:
+            if text and self._choice(self.split_mode, SPLIT_MODES) != "ranges":
+                self.split_mode.select.setCurrentIndex(SPLIT_MODES.index("ranges"))
+            self.ranges.edit.setPlainText(text)
+        finally:
+            self._syncing_pages = False
+
+    def _grid_rotation_changed(self, angle: int) -> None:
+        if angle in ROTATIONS:
+            self.rotation.select.setCurrentIndex(ROTATIONS.index(angle))
+
+    def _grid_active_changed(self, path: str) -> None:
+        self._active_pdf = path
+        self._update_summary()
+
+    def _doc_order_changed(self, order: list) -> None:
+        self._doc_order = tuple(order)
+        self._changed()
+
+    def _sync_canvas_view(self, paths: tuple[str, ...] | None = None) -> None:
+        if not hasattr(self, "page_grid") or not hasattr(self, "order_list"):
+            return
+        if paths is None:
+            paths = self._paths()
+        task = self._action()
+        use_grid = task in ("render", "split", "extract", "reorder", "remove", "rotate")
+        use_order = task in ("merge", "images_pdf") and len(paths) > 0
+        self.page_grid.setVisible(use_grid)
+        self.order_list.setVisible(use_order)
+        self.table.setVisible(not use_grid and not use_order)
+        if use_grid:
+            pdfs = [p for p in paths if Path(p).suffix.casefold() == ".pdf"]
+            if self._active_pdf in pdfs:
+                active_pdf = self._active_pdf
+            else:
+                active_pdf = next((p for p in pdfs if p in self._selected), pdfs[0] if pdfs else "")
+                self._active_pdf = active_pdf
+            self.page_grid.set_pdf_choices(pdfs, active_pdf)
+            rot = ROTATIONS[_clamp(self.rotation.select.currentIndex(), 0, len(ROTATIONS) - 1)]
+            self.page_grid.load(active_pdf, task, rotation=rot)
+        else:
+            self.page_grid.stop()
+        if use_order:
+            ordered = self._ordered_doc_paths(paths)
+            items = []
+            for path in ordered:
+                item = Path(path)
+                try:
+                    size = readable_size(item.stat().st_size)
+                except OSError:
+                    size = "—"
+                meta = self._meta_cache.get(str(item), {})
+                items.append({
+                    "path": path,
+                    "name": item.name or path,
+                    "detail": meta.get("pages") or self._pages.get(str(item), "—"),
+                    "size": size,
+                    "extension": (item.suffix.lstrip(".") or "file")[:5],
+                    "selected": path in self._selected,
+                    "thumbnail": self._thumbs.get(path),
+                    "on_toggle": lambda value, key=path: self.toggle(key, value),
+                    "on_remove": lambda _c=False, value=path: self.remove(value),
+                })
+            self.order_list.set_items(items)
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._thumbs.stop()
+        self._stop_meta_worker()
+        if hasattr(self, "page_grid"):
+            self.page_grid.stop()
+        super().hideEvent(event)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._thumbs.resume()
+        if hasattr(self, "_shown"):
+            live = [p for p in self._shown if Path(p).is_file() and self._supported(p)]
+            self._load_doc_meta(live)
+        if hasattr(self, "page_grid"):
+            self._sync_canvas_view()
+
     def _summary(self) -> tuple[tuple[str, str], ...]:
-        count = len(self._selected)
+        count = len(self._plan_paths()) if hasattr(self, "destination") else len(self._selected)
         settings = self._ui_settings() if hasattr(self, "destination") else self.settings
         extension = str(settings.get("extension", "pdf"))
         task = str(settings.get("document_task", "merge"))
@@ -960,12 +1230,15 @@ class DocumentsScreen(QWidget):
         elif task == "protect":
             protection = str(settings.get("document_protection", "keep"))
             detail += f" · {protection}"
+        dest = str(settings.get("destination") or "").strip() or "Beside each source"
         return (
             (f"{count} file{'s' if count != 1 else ''}", "strong"),
             ("→", "sep"),
             (detail, "normal"),
             ("·", "sep"),
             ("keep originals", "normal"),
+            ("·", "sep"),
+            (f"Output → {dest}", "normal"),
         )
 
     def _estimate(self) -> str:

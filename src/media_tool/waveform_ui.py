@@ -30,6 +30,7 @@ class WaveWorker(QThread):
 
 class WaveCanvas(QWidget):
     edited=Signal(float,float)
+    rangesChanged=Signal(list)
     def __init__(self,parent=None):
         super().__init__(parent)
         self.data=None
@@ -37,10 +38,46 @@ class WaveCanvas(QWidget):
         self.selected=0
         self.drag=None
         self.handle='start'
+        self.multi_range=False
         self.setMinimumHeight(175)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName('Audio waveform trim range')
         self.setToolTip('Drag either range edge. Left/Right adjusts the selected edge by 0.01 s; Shift uses 1 s. S/E selects the start/end edge. Exact times are editable below the waveform.')
+    def set_ranges(self,ranges):
+        duration=float(self.data['duration']) if self.data else 0.0
+        cleaned=[]
+        for start,end in ranges:
+            start=max(0.0,float(start))
+            end=max(start+0.001,float(end))
+            if duration>0:
+                start=min(start,max(0.0,duration-0.001))
+                end=min(duration,max(start+0.001,end))
+            cleaned.append((start,end))
+        self.ranges=cleaned
+        self.selected=min(self.selected,max(0,len(self.ranges)-1))
+        self.update()
+    def split_selected(self):
+        if not self.data or not self.ranges:
+            return False
+        start,end=self.ranges[self.selected]
+        if end-start<0.02:
+            return False
+        mid=(start+end)/2.0
+        self.ranges[self.selected:self.selected+1]=[(start,mid),(mid,end)]
+        self.selected=min(self.selected+1,len(self.ranges)-1)
+        self.edited.emit(*self.ranges[self.selected])
+        self.rangesChanged.emit(list(self.ranges))
+        self.update()
+        return True
+    def remove_range(self,index):
+        if not self.multi_range or len(self.ranges)<=1 or not (0<=index<len(self.ranges)):
+            return False
+        self.ranges.pop(index)
+        self.selected=min(self.selected,len(self.ranges)-1)
+        self.edited.emit(*self.ranges[self.selected])
+        self.rangesChanged.emit(list(self.ranges))
+        self.update()
+        return True
     def x(self,seconds):return 14+seconds/self.data['duration']*max(1,self.width()-28)
     def seconds(self,x):return max(0,min(self.data['duration'],(x-14)/max(1,self.width()-28)*self.data['duration']))
     def paintEvent(self,event):
@@ -66,6 +103,14 @@ class WaveCanvas(QWidget):
             x=rect.left()+pixel
             painter.drawLine(QPointF(x,rect.center().y()-height),QPointF(x,rect.center().y()+height))
         if self.ranges:
+            if self.multi_range:
+                inactive=QColor(accent);inactive.setAlpha(150)
+                for index,span in enumerate(self.ranges):
+                    if index==self.selected:
+                        continue
+                    for value in span:
+                        painter.setPen(QPen(inactive,1.5));painter.drawLine(QPointF(self.x(value),rect.top()),QPointF(self.x(value),rect.bottom()))
+                        painter.setBrush(palette.base());painter.drawEllipse(QPointF(self.x(value),rect.top()+5),4,4)
             for value in self.ranges[self.selected]:
                 painter.setPen(QPen(accent,2));painter.drawLine(QPointF(self.x(value),rect.top()),QPointF(self.x(value),rect.bottom()))
                 painter.setBrush(palette.base());painter.drawEllipse(QPointF(self.x(value),rect.top()+5),5,5)
@@ -80,12 +125,48 @@ class WaveCanvas(QWidget):
     def mousePressEvent(self,event):
         if not self.isEnabled() or not self.data or not self.ranges:return
         value=self.seconds(event.position().x())
+        if event.button()==Qt.MouseButton.RightButton and self.multi_range and len(self.ranges)>1:
+            for index,(start,end) in enumerate(self.ranges):
+                if start<=value<=end:
+                    self.remove_range(index)
+                    return
+            return
         self.selected=min(range(len(self.ranges)),key=lambda n:min(abs(value-self.ranges[n][0]),abs(value-self.ranges[n][1])))
         start,end=self.ranges[self.selected]
         self.drag='start' if abs(value-start)<abs(value-end) else 'end'
         self.handle=self.drag
         self.setFocus()
         self.move_handle(value)
+    def mouseDoubleClickEvent(self,event):
+        if not self.isEnabled() or not self.data or not self.multi_range:
+            return super().mouseDoubleClickEvent(event)
+        value=self.seconds(event.position().x())
+        # Double-clicking inside an existing range splits it at the click point.
+        for index,(start,end) in enumerate(self.ranges):
+            if start+0.01<value<end-0.01:
+                self.ranges[index:index+1]=[(start,value),(value,end)]
+                self.selected=index+1
+                self.edited.emit(*self.ranges[self.selected])
+                self.rangesChanged.emit(list(self.ranges))
+                self.update()
+                return
+        # Double-clicking in an empty gap adds a range filling the gap.
+        duration=float(self.data['duration'])
+        low=0.0
+        high=duration
+        insert_at=len(self.ranges)
+        for index,(start,end) in enumerate(self.ranges):
+            if value<start:
+                high=start
+                insert_at=index
+                break
+            low=end
+        if high-low>0.01:
+            self.ranges.insert(insert_at,(low,high))
+            self.selected=insert_at
+            self.edited.emit(low,high)
+            self.rangesChanged.emit(list(self.ranges))
+            self.update()
     def mouseMoveEvent(self,event):
         if self.drag and self.isEnabled():self.move_handle(self.seconds(event.position().x()))
     def mouseReleaseEvent(self,event):self.drag=None
@@ -97,9 +178,13 @@ class WaveCanvas(QWidget):
         else:end=min(high,max(start+.001,value))
         self.ranges[self.selected]=(start,end)
         self.edited.emit(start,end)
+        self.rangesChanged.emit(list(self.ranges))
         self.update()
     def keyPressEvent(self,event):
         if not self.ranges or not self.isEnabled():return super().keyPressEvent(event)
+        if event.key() in (Qt.Key.Key_Delete,Qt.Key.Key_Backspace) and self.multi_range and len(self.ranges)>1:
+            self.remove_range(self.selected)
+            return
         if event.key() in (Qt.Key.Key_S,Qt.Key.Key_E):
             self.handle='start' if event.key()==Qt.Key.Key_S else 'end';return
         if event.key() in (Qt.Key.Key_Left,Qt.Key.Key_Right):

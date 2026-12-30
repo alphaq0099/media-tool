@@ -208,7 +208,9 @@ class FoldersScreen(QWidget):
         self.root_label = label("", size=11.5, mono=True, name="MonoValue",
                                 color=self.theme.text_2)
         foot_row.addWidget(self.root_label)
+        foot.setVisible(False)
         column.addWidget(foot)
+        column.addSpacing(14)
         return canvas
 
     def _inspector(self) -> Inspector:
@@ -472,12 +474,13 @@ class FoldersScreen(QWidget):
     def _summary(self) -> tuple[tuple[str, str], ...]:
         included = len(self._included())
         scope = "selected" if self._scope() == "selected" else "all"
+        root = self._root() or "Choose a root folder"
         return (
             (f"{included} folder{'s' if included != 1 else ''}", "strong"),
             ("→", "sep"),
             (f"{'selected' if scope == 'selected' else 'all'} parents", "normal"),
             ("·", "sep"),
-            ("one level up", "normal"),
+            (f"Output → {root}", "normal"),
         )
 
     def _estimate(self) -> str:

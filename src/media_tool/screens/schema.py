@@ -192,7 +192,9 @@ class SchemaScreen(QWidget):
             Path(self.record.manifest_path).name if self.record else "—",
             size=11.5, mono=True, name="MonoValue", color=self.theme.text_2)
         foot_row.addWidget(self.manifest_label)
+        foot.setVisible(False)
         column.addWidget(foot)
+        column.addSpacing(14)
         return canvas
 
     def _inspector(self) -> Inspector:
@@ -391,11 +393,14 @@ class SchemaScreen(QWidget):
 
     def _summary(self) -> tuple[tuple[str, str], ...]:
         count = len(self._paths())
+        dest = str(self.settings.get("destination") or "").strip() or "Beside each source"
         return (
             (f"{count} file{'s' if count != 1 else ''}", "strong"),
             ("→", "sep"),
             (f"{self.engine_name} · {len(self.record.settings) if self.record else 0} settings",
              "normal"),
+            ("·", "sep"),
+            (f"Output → {dest}", "normal"),
         )
 
     def _estimate(self) -> str:

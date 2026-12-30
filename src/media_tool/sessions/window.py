@@ -149,15 +149,16 @@ class SessionView(QObject):
         self.bridge = LaneBridge(self)
         self.lane = JobLane(state.id, shell.store.directory, on_event=self._post)
         self.watcher = self._make_watcher()
+        self.status = ""
+        self._tasks: set[QThread] = set()
+        self._scans: set[ScanWorker] = set()
+        self._job_sources: dict[str, list[str]] = {}
+        self.scan_messages: list[str] = []
         self.pane = self._make_pane()
         self.bridge.event.connect(self._apply)
         self.bridge.service.connect(self._apply_service)
         shell.hub.register(self.lane, state.label, engine_icon(state.engine_id),
                            watcher=self.watcher, engine_id=state.engine_id)
-        self.status = ""
-        self._tasks: set[QThread] = set()
-        self._scans: set[ScanWorker] = set()
-        self.scan_messages: list[str] = []
 
     def _make_pane(self) -> SessionPane:
         return SessionPane(self)
@@ -231,6 +232,24 @@ class SessionView(QObject):
             self.shell.hub.record_finished(
                 self.state.id, event.title or self.state.title, event.state,
                 event.message)
+            if event.kind == "finished":
+                sources = self._job_sources.pop(event.job_id, ())
+                if sources:
+                    import os
+                    dropped = {os.path.normcase(os.path.abspath(str(p))) for p in sources}
+                    kept = tuple(
+                        p for p in self.state.inputs
+                        if os.path.normcase(os.path.abspath(str(p))) not in dropped
+                    )
+                    kept_sel = tuple(
+                        p for p in self.state.selected
+                        if os.path.normcase(os.path.abspath(str(p))) not in dropped
+                    )
+                    if len(kept) != len(self.state.inputs):
+                        self.remember(inputs=kept, selected=kept_sel)
+                        self.persist()
+            else:
+                self._job_sources.pop(event.job_id, None)
             # A rename changes this session's own inputs; let the current pane
             # adopt committed names once, without polling the store.
             self.changed.emit()
@@ -328,6 +347,22 @@ class SessionView(QObject):
     def start_job(self, title: str, adapter: str, specs) -> str:
         job_id = self.shell.store.enqueue(
             title, adapter, specs, session_id=self.state.id)
+        if adapter not in ("rename", "flatten", "folders"):
+            sources: list[str] = []
+            for spec in specs:
+                if not isinstance(spec, dict):
+                    continue
+                if spec.get("source"):
+                    sources.append(str(spec["source"]))
+                if isinstance(spec.get("sources"), (list, tuple)):
+                    sources.extend(str(s) for s in spec["sources"] if s)
+                manifest = spec.get("manifest")
+                if isinstance(manifest, dict) and isinstance(manifest.get("entries"), list):
+                    for entry in manifest["entries"]:
+                        if isinstance(entry, dict) and entry.get("source"):
+                            sources.append(str(entry["source"]))
+            if sources:
+                self._job_sources[job_id] = sources
         self.lane.submit(job_id, title)
         self.persist()
         return job_id
@@ -345,10 +380,10 @@ class SessionView(QObject):
         task.deleteLater()
 
     def show_sheet(self, title: str, subtitle: str, content: QWidget,
-                   note: str = "", actions=()) -> None:
+                   note: str = "", actions=(), *, compact: bool = False) -> None:
         window = self.shell.window_with_session(self.state.id)
         if window is not None:
-            window.show_sheet(title, subtitle, content, note, actions)
+            window.show_sheet(title, subtitle, content, note, actions, compact=compact)
 
     def close_sheet(self) -> None:
         window = self.shell.window_with_session(self.state.id)
@@ -357,23 +392,35 @@ class SessionView(QObject):
 
     def notify(self, title: str, message: str) -> None:
         self.show_sheet(title, "", text_sheet(self.shell.theme, message), "",
-                        [("Close", self.close_sheet, False)])
+                        [("Close", self.close_sheet, False)], compact=True)
 
     def stop(self) -> None:
         if self.watcher is not None:
             self.watcher.stop()
         self.lane.stop()
         for task in list(self._tasks):
-            if hasattr(task, "cancel"):
-                task.cancel()
+            try:
+                if hasattr(task, "cancel"):
+                    task.cancel()
+            except RuntimeError:
+                pass
         for worker in list(self._scans):
-            worker.requestInterruption()
+            try:
+                worker.requestInterruption()
+            except RuntimeError:
+                pass
         for task in list(self._tasks):
-            if task.wait(3000):
-                task.deleteLater()
+            try:
+                if task.wait(3000):
+                    task.deleteLater()
+            except RuntimeError:
+                pass
         for worker in list(self._scans):
-            if worker.wait(3000):
-                worker.deleteLater()
+            try:
+                if worker.wait(3000):
+                    worker.deleteLater()
+            except RuntimeError:
+                pass
         self._scans.clear()
         self._tasks.clear()
 
@@ -468,11 +515,17 @@ class ActivityStrip(QFrame):
             theme, [text for text, _value in self.FILTERS], index=0,
             on_change=self._filter_changed)
         filter_scroll = QScrollArea()
+        filter_scroll.setObjectName("ActivityFilterScroll")
         filter_scroll.setWidgetResizable(False)
         filter_scroll.setFrameShape(QFrame.Shape.NoFrame)
         filter_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         filter_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         filter_scroll.setFixedHeight(32)
+        filter_scroll.setAutoFillBackground(False)
+        filter_scroll.viewport().setAutoFillBackground(False)
+        filter_scroll.viewport().setStyleSheet("background: transparent;")
+        filter_scroll.setStyleSheet("QScrollArea#ActivityFilterScroll { background: transparent; border: none; }")
+        self.filters.setAutoFillBackground(False)
         filter_scroll.setWidget(self.filters)
         self.filters.adjustSize()
         body_column.addWidget(filter_scroll)
@@ -823,6 +876,7 @@ class TabPage(QWidget):
         if pane is None:
             return False
         self.pages.setCurrentWidget(pane)
+        pane.show()
         return True
 
     def show_home(self) -> None:
@@ -1063,6 +1117,7 @@ class SessionWindow(QMainWindow):
             return
         page = self.pages[tab_id]
         self.stage.setCurrentWidget(page)
+        page.show()
         tab = self.shell.workspace.tab(tab_id)
         active = tab.active if tab is not None else ""
         if not (active and page.show_session(active)):
@@ -1105,9 +1160,9 @@ class SessionWindow(QMainWindow):
         self.shell.new_tab(self)
 
     def show_sheet(self, title: str, subtitle: str, content: QWidget,
-                   note: str = "", actions=()) -> None:
+                   note: str = "", actions=(), *, compact: bool = False) -> None:
         self.sheet.setGeometry(self.centralWidget().rect())
-        self.sheet.present(title, subtitle, content, note, actions)
+        self.sheet.present(title, subtitle, content, note, actions, compact=compact)
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
