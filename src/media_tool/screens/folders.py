@@ -580,7 +580,7 @@ class FoldersScreen(QWidget):
         self._adopt()
         self.session = self.view.state
         inputs = tuple(self.view.state.inputs)
-        if len(inputs) > 1:
+        if len(inputs) > 1 and self.view.state.engine_id == "folders":
             # One root per tab: a multi-folder drop keeps the first folder.
             self.view.remember(inputs=(inputs[0],))
             self.session = self.view.state

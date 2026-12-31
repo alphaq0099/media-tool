@@ -1557,6 +1557,7 @@ class RunBar(QFrame):
 # --------------------------------------------------------------------------- activity
 class JobRow(QFrame):
     clicked = Signal()
+    openRequested = Signal()
 
     def __init__(
         self,
@@ -1659,8 +1660,9 @@ class JobRow(QFrame):
             actions.addWidget(IconButton(theme, "pause" if running else "play", size=13, box=24))
             actions.addWidget(IconButton(theme, "x", size=13, box=24))
         elif clickable:
-            open_button = IconButton(theme, "external", size=13, box=24, tooltip="Open")
-            open_button.clicked.connect(self.clicked.emit)
+            open_button = IconButton(theme, "external", size=13, box=24,
+                                     tooltip="Open output folder")
+            open_button.clicked.connect(self.openRequested.emit)
             actions.addWidget(open_button)
         grid.addLayout(actions, 0, 4)
 

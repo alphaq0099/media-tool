@@ -200,6 +200,10 @@ class LiveArchiveScreen(QWidget):
         outer.setContentsMargins(16, 14, 16, 18)
         outer.setSpacing(14)
         outer.addWidget(self._intake())
+        # Put the three KPI stat cards in a single balanced header row spanning
+        # both columns, then pair Current archive + Archives (left) with a
+        # full-height Live feed card (right).
+        outer.addWidget(self._stats())
         self._grid = QGridLayout()
         self._grid.setContentsMargins(0, 0, 0, 0)
         self._grid.setHorizontalSpacing(14)
@@ -223,16 +227,13 @@ class LiveArchiveScreen(QWidget):
         self._right_panel.setObjectName("ArchiveRight")
         self._right_panel.setLayout(self._right)
         self._right_panel.setSizePolicy(QSizePolicy.Policy.Expanding,
-                                        QSizePolicy.Policy.Preferred)
+                                        QSizePolicy.Policy.Expanding)
         self._grid.addWidget(self._left_panel, 0, 0)
         self._grid.addWidget(self._right_panel, 0, 1)
 
         self._left.addWidget(self._current_card())
-        self._left.addWidget(self._archives_card())
-        self._left.addStretch(1)
-        self._right.addWidget(self._stats())
-        self._right.addWidget(self._feed_card())
-        self._right.addStretch(1)
+        self._left.addWidget(self._archives_card(), 1)
+        self._right.addWidget(self._feed_card(), 1)
 
         scroll.setWidget(body)
         scroll.viewport().installEventFilter(self)
@@ -352,7 +353,7 @@ class LiveArchiveScreen(QWidget):
         self.feed_column.setSpacing(1)
         self.feed_column.addStretch(1)
         self.feed_scroll.setWidget(feed_body)
-        column.addWidget(self.feed_scroll)
+        column.addWidget(self.feed_scroll, 1)
 
         self.feed_empty = label(
             "Nothing yet. New files appear here as they settle and archive.",
@@ -453,7 +454,7 @@ class LiveArchiveScreen(QWidget):
         self.archive_empty = label("No archives yet.", size=11.5,
                                    color=self.theme.text_3, name="FeedEmpty")
         self.archive_column.addWidget(self.archive_empty)
-        column.addWidget(self.archive_body)
+        column.addWidget(self.archive_body, 1)
 
         foot = QWidget()
         foot_row = QHBoxLayout(foot)

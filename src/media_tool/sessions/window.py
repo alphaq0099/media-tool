@@ -64,6 +64,8 @@ ENGINE_ICONS = {
     "live_archive": "archive",
     "folders": "folder",
     "rename": "sliders",
+    "misc": "sliders",
+    "workflow": "zap",
 }
 FALLBACK_ICON = "grid"
 CLOSE_BACKGROUND = "background"
@@ -83,6 +85,8 @@ def engine_blurb(engine_id: str) -> str:
         "archives": "Build verified ZIP, CBZ and 7z archives.",
         "folders": "Flatten one level of a folder tree and clean empty parents.",
         "rename": "Rename a batch with a preview, an undo record and no surprises.",
+        "misc": "Rename batches or flatten folder trees from one workspace.",
+        "workflow": "Chain Images, Video, Audio, Documents, Archive and Rename steps.",
     }.get(engine_id, "This engine has no description yet.")
 
 
@@ -347,6 +351,15 @@ class SessionView(QObject):
     def start_job(self, title: str, adapter: str, specs) -> str:
         job_id = self.shell.store.enqueue(
             title, adapter, specs, session_id=self.state.id)
+        for spec in specs:
+            if isinstance(spec, dict):
+                out = spec.get("output") or spec.get("destination") or spec.get("target")
+                if out:
+                    p = Path(str(out))
+                    folder = p if p.is_dir() else p.parent
+                    if folder:
+                        self.shell.remember_output_dir(self.state.id, str(folder))
+                        break
         if adapter not in ("rename", "flatten", "folders"):
             sources: list[str] = []
             for spec in specs:
@@ -435,6 +448,7 @@ class ActivityStrip(QFrame):
     """
 
     sessionActivated = Signal(str)
+    openOutputRequested = Signal(str)
     expired = Signal()
     clearRequested = Signal()
 
@@ -791,6 +805,9 @@ class ActivityStrip(QFrame):
             row.clicked.connect(
                 lambda _=False, session_id=spec["session_id"]:
                 self.sessionActivated.emit(session_id))
+            row.openRequested.connect(
+                lambda _=False, session_id=spec["session_id"]:
+                self.openOutputRequested.emit(session_id))
             self.rows_layout.addWidget(row)
             self._rows.append(row)
         if not specs:
@@ -982,6 +999,7 @@ class SessionWindow(QMainWindow):
 
         self.activity = ActivityStrip(self.theme)
         self.activity.sessionActivated.connect(self.shell.reveal)
+        self.activity.openOutputRequested.connect(self.shell.open_session_output)
         self.activity.expired.connect(self.shell.refresh)
         self.activity.clearRequested.connect(self.shell.clear_finished)
         root.addWidget(self.activity)
@@ -1226,7 +1244,8 @@ class SessionWindow(QMainWindow):
                 progress=progress,
             ))
             if tab_id == active_tab and view is not None:
-                rail_key = view.state.engine_id
+                rail_key = ("misc" if view.state.engine_id in ("rename", "folders")
+                            else view.state.engine_id)
         self.tabbar.set_tabs(rows, active_tab)
         self.rail.set_active(rail_key)
         if view_is_home(self, active_tab):
@@ -1267,6 +1286,7 @@ class SessionWindow(QMainWindow):
         old = self.activity
         self.activity = ActivityStrip(theme)
         self.activity.sessionActivated.connect(self.shell.reveal)
+        self.activity.openOutputRequested.connect(self.shell.open_session_output)
         self.activity.expired.connect(self.shell.refresh)
         self.activity.clearRequested.connect(self.shell.clear_finished)
         self.root.replaceWidget(old, self.activity)
@@ -1327,6 +1347,10 @@ class SessionShell(QObject):
 
     # -- naming ----------------------------------------------------------
     def engine_name(self, engine_id: str) -> str:
+        if engine_id == "misc":
+            return "Misc"
+        if engine_id == "workflow":
+            return "Workflow"
         return self.workspace.engine_name(engine_id)
 
     def engine_icon(self, engine_id: str) -> str:
@@ -1367,9 +1391,13 @@ class SessionShell(QObject):
         return tuple(known + extra)
 
     def rail_engines(self) -> tuple[str, ...]:
-        """The seven built-ins shown on the rail; extras live on Home only."""
+        """Rail entries: core media engines, combined Misc (Rename+Folders), Workflow."""
         order = set(self.engine_order())
-        return tuple(engine_id for engine_id in ENGINE_ORDER if engine_id in order)
+        items = [e for e in ENGINE_ORDER if e in order and e not in ("folders", "rename")]
+        if "rename" in order or "folders" in order:
+            items.append("misc")
+        items.append("workflow")
+        return tuple(items)
 
     def all_engine_ids(self) -> tuple[str, ...]:
         """Every discovered id, including disabled and broken ones."""
@@ -1673,6 +1701,43 @@ class SessionShell(QObject):
         self.background.discard(tab_id)
         window.select_tab(tab_id)
         return window
+
+    def remember_output_dir(self, session_id: str, folder: str) -> None:
+        if not hasattr(self, "_last_output_dirs"):
+            self._last_output_dirs: dict[str, str] = {}
+        self._last_output_dirs[session_id] = folder
+
+    def open_session_output(self, session_id: str) -> None:
+        """Open the session's output folder in the OS file manager."""
+        import os
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        candidates: list[str] = []
+        last_dirs = getattr(self, "_last_output_dirs", {})
+        if session_id in last_dirs:
+            candidates.append(last_dirs[session_id])
+        view = self.views.get(session_id)
+        if view is not None:
+            dest = str(view.state.settings.get("destination") or "").strip()
+            if dest:
+                candidates.append(dest)
+            if view.state.inputs:
+                candidates.append(str(Path(view.state.inputs[0]).parent))
+        for raw in candidates:
+            target = Path(raw)
+            if target.is_file():
+                target = target.parent
+            if target.is_dir():
+                if hasattr(os, "startfile"):
+                    try:
+                        os.startfile(str(target))
+                        return
+                    except OSError:
+                        pass
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+                return
+        self.reveal(session_id)
 
     def reveal(self, session_id: str) -> None:
         """Bring a session forward from a chip, the drawer, or a forwarded path."""

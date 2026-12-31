@@ -220,6 +220,7 @@ class ArchivesScreen(QWidget):
         self.table = FileTable(self.theme, ("File", "Size", "Contents"), (),
                                padding=10)
         column.addWidget(self.table, 1)
+        column.addSpacing(14)
         return canvas
 
     def _inspector(self) -> Inspector:

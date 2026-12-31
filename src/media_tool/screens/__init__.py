@@ -38,6 +38,14 @@ def make_screen(view: Any):
         from .folders import FoldersScreen
 
         return FoldersScreen(view)
+    if view.state.engine_id == "misc":
+        from .misc import MiscScreen
+
+        return MiscScreen(view)
+    if view.state.engine_id == "workflow":
+        from .workflow import WorkflowScreen
+
+        return WorkflowScreen(view)
     if view.state.engine_id == "live_archive":
         from .live_archive import LiveArchiveScreen
 

@@ -90,11 +90,13 @@ def packet(line):
     return result
 
 
-def verify_packet_pair(source, target, source_start, output_start, kind, ordinal, last):
+def verify_packet_pair(source, target, source_start, output_start, kind, ordinal, last, container=""):
     if source["hash"] != target["hash"]:
         raise ValueError("Copied packet payload changed; remux output was not committed.")
     for key in ("pts_time", "dts_time"):
         before, after = source[key], target[key]
+        if key == "dts_time" and kind == "video" and container == "mkv":
+            continue  # Matroska omits explicit B-frame DTS; FFprobe infers it.
         if before is None or after is None:
             if key == "dts_time" and kind == "video" and ordinal <= 16:
                 continue  # Some demuxers cannot infer the first reordered DTS values.
@@ -161,7 +163,7 @@ def verify_packet_stream(spec, path, source, output, source_start, output_start,
         if before is None:
             raise ValueError("Copied stream has extra packets.")
         if pending:
-            verify_packet_pair(*pending, source_start, output_start, source["codec_type"], count, False)
+            verify_packet_pair(*pending, source_start, output_start, source["codec_type"], count, False, spec.get("container", ""))
         dts = after["dts_time"]
         if dts is not None:
             if previous_dts is not None and dts <= previous_dts:
@@ -176,7 +178,7 @@ def verify_packet_stream(spec, path, source, output, source_start, output_start,
             raise ValueError("Copied stream lost packets.")
         if not pending:
             raise ValueError("Selected copied stream has no packets.")
-        verify_packet_pair(*pending, source_start, output_start, source["codec_type"], count, True)
+        verify_packet_pair(*pending, source_start, output_start, source["codec_type"], count, True, spec.get("container", ""))
     finally:
         stop.set()
         worker.join(timeout=10)

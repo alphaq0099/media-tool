@@ -398,6 +398,28 @@ class DocumentsScreen(QWidget):
             size=10.5, color=self.theme.text_3, wrap=True)
         task.add(self.office_note)
 
+        optimize = inspector.add_group("Optimize", slot="SOURCE")
+        self.optimize_group = optimize
+        compression = str(self.settings.get("document_compression", "lossless"))
+        self.compression = SelectField(
+            self.theme, "Compression", COMPRESSION_LABELS,
+            index=(COMPRESSIONS.index(compression)
+                   if compression in COMPRESSIONS else 0))
+        self.compression.select.currentIndexChanged.connect(self._compress_changed)
+        optimize.add(self.compression)
+        self.downsample = SwitchRow(
+            self.theme, "Downsample large images",
+            note="Optional quality trade-off; transparent images are preserved",
+            checked=bool(self.settings.get("document_downsample", False)))
+        self.downsample.switch.toggled.connect(self._compress_changed)
+        optimize.add(self.downsample, gap=8)
+        self.image_dpi = TextField(
+            self.theme, "Image limit",
+            value=f"{_whole(str(self.settings.get('document_image_dpi', 150)), 150):g}",
+            mono=True, suffix="DPI")
+        self.image_dpi.edit.textChanged.connect(self._changed)
+        optimize.add(self.image_dpi)
+
         pages = inspector.add_group("Pages")
         self.pages_group = pages
         self.pages = TextField(
@@ -475,28 +497,6 @@ class DocumentsScreen(QWidget):
             self.metadata_fields[key] = field
             metadata.add(field, gap=6)
 
-        optimize = inspector.add_group("Optimize")
-        self.optimize_group = optimize
-        compression = str(self.settings.get("document_compression", "lossless"))
-        self.compression = SelectField(
-            self.theme, "Compression", COMPRESSION_LABELS,
-            index=(COMPRESSIONS.index(compression)
-                   if compression in COMPRESSIONS else 0))
-        self.compression.select.currentIndexChanged.connect(self._compress_changed)
-        optimize.add(self.compression)
-        self.downsample = SwitchRow(
-            self.theme, "Downsample large images",
-            note="Optional quality trade-off; transparent images are preserved",
-            checked=bool(self.settings.get("document_downsample", False)))
-        self.downsample.switch.toggled.connect(self._compress_changed)
-        optimize.add(self.downsample, gap=8)
-        self.image_dpi = TextField(
-            self.theme, "Image limit",
-            value=f"{_whole(str(self.settings.get('document_image_dpi', 150)), 150):g}",
-            mono=True, suffix="DPI")
-        self.image_dpi.edit.textChanged.connect(self._changed)
-        optimize.add(self.image_dpi)
-
         ocr = inspector.add_group("OCR")
         self.ocr_group = ocr
         self.language = TextField(
@@ -567,12 +567,6 @@ class DocumentsScreen(QWidget):
         browse = Button(self.theme, "Browse folder…", variant="ghost", small=True)
         browse.clicked.connect(self.browse_destination)
         output.add(browse)
-        self.delete_original = SwitchRow(
-            self.theme, "Delete original",
-            note="Document operations always keep the source files",
-            checked=False)
-        self.delete_original.setEnabled(False)
-        output.add(self.delete_original, gap=0)
         self.unique = SwitchRow(
             self.theme, "Unique name on conflict",
             note="Never overwrite an existing file",
