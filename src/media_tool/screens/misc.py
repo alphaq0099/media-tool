@@ -93,6 +93,11 @@ class MiscScreen(QWidget):
                 screen.set_compact(compact)
 
     def theme_changed(self, theme: Any) -> None:
+        self.theme = theme
+        self._bar.setStyleSheet(
+            f"QFrame#MiscSwitcherBar {{ background: {theme.surface}; "
+            f"border-bottom: 1px solid {theme.border}; }}"
+        )
         for screen in (self.rename_screen, self.folders_screen):
             if hasattr(screen, "theme_changed"):
                 screen.theme_changed(theme)

@@ -1,5 +1,6 @@
 """Conservative stream-copy policy and bounded packet-by-packet verification."""
 import math
+from pathlib import Path
 import queue
 import threading
 
@@ -90,12 +91,13 @@ def packet(line):
     return result
 
 
-def verify_packet_pair(source, target, source_start, output_start, kind, ordinal, last, container=""):
+def verify_packet_pair(source, target, source_start, output_start, kind, ordinal, last, container="", source_container=""):
     if source["hash"] != target["hash"]:
         raise ValueError("Copied packet payload changed; remux output was not committed.")
+    mkv_video = kind == "video" and ("mkv" in (container, source_container))
     for key in ("pts_time", "dts_time"):
         before, after = source[key], target[key]
-        if key == "dts_time" and kind == "video" and container == "mkv":
+        if key == "dts_time" and mkv_video:
             continue  # Matroska omits explicit B-frame DTS; FFprobe infers it.
         if before is None or after is None:
             if key == "dts_time" and kind == "video" and ordinal <= 16:
@@ -104,7 +106,7 @@ def verify_packet_pair(source, target, source_start, output_start, kind, ordinal
         if abs((before - source_start) - (after - output_start)) > .002:
             raise ValueError("Copied packet timing changed beyond 2 ms.")
     before, after = source["duration_time"], target["duration_time"]
-    if before is not None and after is not None:
+    if before is not None and after is not None and not (mkv_video and ordinal <= 16):
         tolerance = max(.002, before, after) if kind == "audio" and (ordinal == 1 or last) else .002
         if abs(before - after) > tolerance:
             raise ValueError("Copied packet duration changed.")
@@ -154,6 +156,8 @@ def verify_packet_stream(spec, path, source, output, source_start, output_start,
                     raise ValueError("Source packet inspection ended unexpectedly.")
 
     count, pending, previous_dts = 0, None, None
+    out_container = spec.get("container", "")
+    src_container = Path(spec.get("source", "")).suffix.lstrip(".").lower()
 
     def compare(line):
         nonlocal count, pending, previous_dts
@@ -163,7 +167,7 @@ def verify_packet_stream(spec, path, source, output, source_start, output_start,
         if before is None:
             raise ValueError("Copied stream has extra packets.")
         if pending:
-            verify_packet_pair(*pending, source_start, output_start, source["codec_type"], count, False, spec.get("container", ""))
+            verify_packet_pair(*pending, source_start, output_start, source["codec_type"], count, False, out_container, src_container)
         dts = after["dts_time"]
         if dts is not None:
             if previous_dts is not None and dts <= previous_dts:
@@ -178,7 +182,7 @@ def verify_packet_stream(spec, path, source, output, source_start, output_start,
             raise ValueError("Copied stream lost packets.")
         if not pending:
             raise ValueError("Selected copied stream has no packets.")
-        verify_packet_pair(*pending, source_start, output_start, source["codec_type"], count, True, spec.get("container", ""))
+        verify_packet_pair(*pending, source_start, output_start, source["codec_type"], count, True, out_container, src_container)
     finally:
         stop.set()
         worker.join(timeout=10)

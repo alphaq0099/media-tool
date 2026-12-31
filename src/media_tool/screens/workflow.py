@@ -131,9 +131,15 @@ def _step_summary(req: PlanRequest) -> str:
 
 
 def _step_issue(steps: list[dict[str, Any]], index: int) -> str:
-    """Return an error string if the chain breaks at or before ``index``."""
+    """Return an error string only when step ``index`` itself breaks the chain."""
     if index == 0 and steps and steps[0]["request"]["operation"] == "rename":
         return "Start with a conversion or archive step. Rename can only change generated workflow files."
+    if index > 0:
+        try:
+            check_flow(steps[:index])
+        except ValueError:
+            # An earlier step already failed; don't cascade its error onto later rows.
+            return ""
     try:
         check_flow(steps[:index + 1])
         return ""
@@ -1048,4 +1054,7 @@ class WorkflowScreen(QWidget):
             self.drop_zone.set_compact(compact)
 
     def theme_changed(self, theme: Theme) -> None:
-        return None
+        self.theme = theme
+        if hasattr(self, "pipeline"):
+            self.pipeline.theme = theme
+            self._refresh()
